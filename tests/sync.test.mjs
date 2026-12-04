@@ -1,0 +1,236 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const jsDir = path.resolve(__dirname, "..", "src", "js");
+
+const util = require(path.join(jsDir, "util.js"));
+const hlc = require(path.join(jsDir, "hlc.js"));
+Object.assign(globalThis, util, hlc);
+const syncCore = require(path.join(jsDir, "sync-core.js"));
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const BASE = 200 * DAY;
+
+class InMemoryFolder {
+  constructor() { this.files = new Map(); }
+  async listJsonFiles() { return Array.from(this.files.keys()).filter(syncCore.isSyncFileName); }
+  async exists(name) { return this.files.has(name); }
+  async read(name) { return this.files.get(name) ?? null; }
+  async write(name, content) { this.files.set(name, content); }
+  async delete(name) { this.files.delete(name); }
+}
+
+function makeDevice(name, clockRef, folder) {
+  const engine = new hlc.HlcClockEngine(`dev${name}`, 0, 0, () => clockRef.now);
+  const stateObj = {
+    deviceId: `dev${name}`,
+    lists: [{ id: "l1", name: "Lista", color: -14265450, icon: "list", groupId: null, position: 1, updatedAt: BASE, hlc: "", deleted: false }],
+    tasks: [],
+    steps: [],
+    attachments: [],
+    tags: [],
+    taskTags: [],
+    savedViews: [],
+  };
+  const syncMeta = {
+    lastExportedAt: 0,
+    lastFullExportAt: 0,
+    lastSyncAt: {},
+    pendingGhostPrune: false,
+    pendingGhostPruneSince: 0,
+    pendingGhostPruneFirstEmptyAt: 0,
+    lastStatus: null,
+  };
+  return {
+    name,
+    fullName: `todoclone-sync-dev${name}.json`,
+    incName: `todoclone-inc-dev${name}.json`,
+    state: stateObj,
+    meta: syncMeta,
+    addTask(id, title = id, listId = "l1") {
+      stateObj.tasks.push({
+        id, listId, title, note: "", dueDate: null, reminderAt: null,
+        important: false, priority: 0, myDay: null, repeatRule: null,
+        repeatFromCompletion: false, repeatSourceId: null, completedAt: null,
+        position: 1, updatedAt: clockRef.now, hlc: engine.tick(), deleted: false,
+      });
+    },
+    deleteTask(id) {
+      const t = stateObj.tasks.find(x => x.id === id);
+      t.deleted = true; t.updatedAt = clockRef.now; t.hlc = engine.tick();
+    },
+    task(id) { return stateObj.tasks.find(x => x.id === id) || null; },
+    sync(fullRecovery = false) {
+      return syncCore.syncWithStore({
+        stateObj,
+        store: folder,
+        syncMeta,
+        fullRecovery,
+        nowProvider: () => clockRef.now,
+        hlcTickFn: () => engine.tick(),
+        hlcObserveFn: (r) => engine.observe(r),
+      });
+    },
+  };
+}
+
+test("encodeSnapshot and decodeSnapshot support v2 fields and v1 backward compatibility", () => {
+  const json = syncCore.encodeSnapshot({
+    deviceId: "dev1",
+    lists: [{ id: "l1", name: "Trabajo", color: -1, icon: "work", updatedAt: 100, hlc: "0000000000100-0000-dev1", deleted: false }],
+    tasks: [{ id: "t1", listId: "l1", title: "Alta", priority: 3, repeatFromCompletion: true, repeatSourceId: "t0", updatedAt: 200, hlc: "0000000000200-0000-dev1", deleted: false }],
+    tags: [{ id: "tg1", name: "Tag", color: -1, updatedAt: 100, hlc: "", deleted: false }],
+    taskTags: [{ taskId: "t1", tagId: "tg1", updatedAt: 100, hlc: "", deleted: false }],
+    savedViews: [{ id: "sv1", name: "Hoy", icon: "filter", dueFilter: "TODAY", updatedAt: 100, hlc: "", deleted: false }],
+    exportedAt: 300,
+    stale: true,
+  });
+  const dec = syncCore.decodeSnapshot(json);
+  assert.equal(dec.version, 2);
+  assert.equal(dec.stale, true);
+  assert.equal(dec.tasks[0].priority, 3);
+  assert.equal(dec.tasks[0].repeatFromCompletion, true);
+  assert.equal(dec.tasks[0].repeatSourceId, "t0");
+  assert.equal(dec.tags.length, 1);
+  assert.equal(dec.taskTags.length, 1);
+  assert.equal(dec.savedViews.length, 1);
+
+  const v1 = JSON.stringify({
+    version: 1, deviceId: "old", exportedAt: 50,
+    lists: [{ id: "l1", name: "L", updatedAt: 50 }],
+    tasks: [{ id: "t1", listId: "l1", title: "Old", updatedAt: 50 }],
+    steps: [],
+  });
+  const decV1 = syncCore.decodeSnapshot(v1);
+  assert.equal(decV1.tasks[0].priority, 0);
+  assert.equal(decV1.tasks[0].repeatSourceId, null);
+  assert.equal(decV1.tasks[0].hlc, "");
+});
+
+test("incremental sync keeps all changes since last_full_export_at and rewrites full after >7 days", async () => {
+  const folder = new InMemoryFolder();
+  const clock = { now: BASE };
+  const a = makeDevice("A", clock, folder);
+  const b = makeDevice("B", clock, folder);
+
+  a.addTask("X");
+  await a.sync();
+  assert.ok(await folder.exists(a.fullName));
+  assert.ok(!(await folder.exists(a.incName)));
+
+  clock.now += HOUR;
+  a.addTask("Y");
+  const r2 = await a.sync();
+  assert.equal(r2.incremental, true);
+  assert.ok(await folder.exists(a.incName));
+
+  clock.now += HOUR;
+  await b.sync();
+  assert.ok(b.task("X"));
+  assert.ok(b.task("Y"));
+
+  // >7 days -> rewrites full and deletes incremental
+  clock.now += 8 * DAY;
+  a.addTask("Z");
+  const r3 = await a.sync();
+  assert.equal(r3.incremental, false);
+  assert.ok(!(await folder.exists(a.incName)));
+});
+
+test("stale device prunes purged ghosts, rescues recent tasks on deleted lists, handles corrupt/solo/60d and rethrows cancellation", async () => {
+  const folder = new InMemoryFolder();
+  const clock = { now: BASE };
+  const a = makeDevice("A", clock, folder);
+  const b = makeDevice("B", clock, folder);
+
+  a.addTask("T_OLD", "Fantasma");
+  await a.sync();
+  await b.sync();
+
+  // A deletes T_OLD, purges at day 32, rewrites without T_OLD at day 40
+  clock.now = BASE + DAY;
+  a.deleteTask("T_OLD");
+  await a.sync();
+  clock.now = BASE + 32 * DAY;
+  await a.sync();
+  clock.now = BASE + 40 * DAY;
+  await a.sync();
+
+  // Corrupt remote full snapshot -> pending_ghost_prune stays true, stale=true, warning recorded
+  const validA = await folder.read(a.fullName);
+  await folder.write(a.fullName, "{corrupt");
+  const b1 = await b.sync();
+  assert.equal(b1.prunedStaleGhosts, 0);
+  assert.equal(b1.failedRemoteFiles, 1);
+  assert.ok(b.meta.pendingGhostPrune);
+  assert.equal(JSON.parse(await folder.read(b.fullName)).stale, true);
+
+  // Valid snapshot arrives next day -> prunes T_OLD and clears pending_ghost_prune
+  clock.now = BASE + 41 * DAY;
+  await folder.write(a.fullName, validA);
+  const b2 = await b.sync();
+  assert.equal(b2.prunedStaleGhosts, 1);
+  assert.equal(b.task("T_OLD").deleted, true);
+  assert.equal(b.meta.pendingGhostPrune, false);
+
+  // Cancellation error must be rethrown
+  const badStore = {
+    listJsonFiles: async () => ["todoclone-sync-devX.json"],
+    exists: async () => true,
+    read: async () => "{bad",
+    write: async () => {},
+    delete: async () => {},
+  };
+  const abortingMergeState = { ...b.state };
+  await assert.rejects(
+    () => syncCore.syncWithStore({
+      stateObj: abortingMergeState,
+      store: {
+        ...badStore,
+        read: async () => JSON.stringify({
+          version: 2, exportedAt: 9999999999,
+          lists: [], tasks: [{ id: "t_x", listId: "l1", title: "X", updatedAt: 100 }], steps: [],
+        }),
+      },
+      syncMeta: { lastExportedAt: 0, lastFullExportAt: 0, lastSyncAt: {} },
+      hlcObserveFn: () => { const e = new Error("aborted"); e.name = "AbortError"; throw e; },
+    }),
+    { name: "AbortError" }
+  );
+});
+
+test("solo device waits 24h before clearing pending_ghost_prune and 60d cap clears with warning", async () => {
+  const folder = new InMemoryFolder();
+  const clock = { now: BASE };
+  const b = makeDevice("B", clock, folder);
+  b.addTask("T_SOLO");
+  await b.sync();
+
+  clock.now = BASE + 40 * DAY;
+  await b.sync();
+  assert.equal(b.meta.pendingGhostPrune, true);
+
+  clock.now = BASE + 40 * DAY + HOUR;
+  await b.sync();
+  assert.equal(b.meta.pendingGhostPrune, true);
+
+  clock.now = BASE + 41 * DAY;
+  await b.sync();
+  assert.equal(b.meta.pendingGhostPrune, false);
+  assert.equal(b.task("T_SOLO").deleted, false);
+
+  // 60d expiration
+  await folder.write("todoclone-sync-devA.json", "{corrupt");
+  b.meta.pendingGhostPrune = true;
+  b.meta.pendingGhostPruneSince = BASE + 5 * DAY;
+  clock.now = BASE + 70 * DAY;
+  const expRes = await b.sync();
+  assert.equal(b.meta.pendingGhostPrune, false);
+  assert.ok(expRes.warning);
+});

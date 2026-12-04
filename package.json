@@ -1,0 +1,13 @@
+{
+  "name": "taskgp-web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build-web.mjs",
+    "build:check": "node scripts/build-web.mjs --check",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.8"
+  }
+}

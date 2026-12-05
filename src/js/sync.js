@@ -12,6 +12,8 @@ function buildSnapshotJson() {
     tags: state.tags || [],
     taskTags: state.taskTags || [],
     savedViews: state.savedViews || [],
+    templates: state.templates || [],
+    listTemplates: state.listTemplates || [],
     exportedAt: nowMs(),
   });
 }

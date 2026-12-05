@@ -117,8 +117,8 @@
   .btn.primary { background: var(--primary); color: #fff; border-color: transparent; font-weight: 600; }
   .btn.lilac { background: #9575CD; color: #fff; border-color: transparent; font-weight: 600; }
   .btn.lilac:hover { background: #7E57C2; }
-  .btn.soft-yellow { background: #FDE68A; color: #422006; border-color: transparent; font-weight: 600; }
-  .btn.soft-yellow:hover { background: #FCD34D; }
+  .btn.soft-yellow { background: #E5B24B; color: #06173E; border-color: transparent; font-weight: 600; }
+  .btn.soft-yellow:hover { background: #D49F38; }
   .btn.danger { background: var(--error); color: #fff; border-color: transparent; }
   .btn-row { display: flex; gap: 6px; }
   .btn-row .btn { flex: 1; padding: 6px 6px; font-size: 12px; }

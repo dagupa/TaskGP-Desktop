@@ -4,6 +4,11 @@ function renderAll() {
   document.getElementById("todayLabel").textContent = new Date().toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
   const sugBtn = document.getElementById("myDaySuggestBtn");
   if (sugBtn) sugBtn.style.display = (currentSource === "myday" && !document.getElementById("searchInput").value.trim()) ? "inline-block" : "none";
+  const loadListTplBtn = document.getElementById("loadListTplBtn");
+  if (loadListTplBtn) {
+    const isList = activeLists().some(l => l.id === currentSource) && !document.getElementById("searchInput").value.trim();
+    loadListTplBtn.style.display = isList ? "inline-block" : "none";
+  }
   renderSidebar();
   renderQuickFilterBar();
   renderTasks();
@@ -116,7 +121,12 @@ function renderSidebar() {
       <span class="count">${cnt > 0 ? cnt : ""}</span>
       <button class="edit-btn" title="Editar lista">✎</button>`;
     div.querySelector(".edit-btn").onclick = (e) => { e.stopPropagation(); openListModal(lst); };
-    div.onclick = () => { document.getElementById("searchInput").value = ""; currentSource = lst.id; renderAll(); };
+    div.onclick = () => {
+      document.getElementById("searchInput").value = "";
+      currentSource = lst.id;
+      selectedGroupId = (lst.groupId && activeGroupIds.has(lst.groupId)) ? lst.groupId : null;
+      renderAll();
+    };
     listsNav.appendChild(div);
   };
 
@@ -153,8 +163,13 @@ function renderSidebar() {
       <button class="edit-btn" title="Editar grupo">✎</button>`;
     gDiv.querySelector(".edit-btn").onclick = (e) => { e.stopPropagation(); openGroupModal(grp); };
     gDiv.onclick = () => {
-      if (expandedGroupIds.has(grp.id)) expandedGroupIds.delete(grp.id);
-      else expandedGroupIds.add(grp.id);
+      if (expandedGroupIds.has(grp.id)) {
+        expandedGroupIds.delete(grp.id);
+        if (selectedGroupId === grp.id) selectedGroupId = null;
+      } else {
+        expandedGroupIds.add(grp.id);
+        selectedGroupId = grp.id;
+      }
       saveExpandedGroupIds();
       renderSidebar();
     };
@@ -403,7 +418,10 @@ async function renderDetail() {
 
   panel.innerHTML = `
     <div>
-      <span class="field-label">Título</span>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+        <span class="field-label" style="margin:0;">Título</span>
+        <button class="chip" onclick="openTemplatesForTask('${task.id}')" title="Cargar plantilla en esta tarea">📋</button>
+      </div>
       <input id="detTitle" type="text" value="${escapeAttr(task.title)}" />
     </div>
     <div>
@@ -454,7 +472,7 @@ async function renderDetail() {
     </div>
     <div>
       <span class="field-label">Fecha de vencimiento</span>
-      <input id="detDue" type="date" value="${epochDayToStr(task.dueDate)}" />
+      <input id="detDue" type="date" style="cursor:pointer" value="${epochDayToStr(task.dueDate)}" />
       <div class="chip-row">
         <button class="chip" onclick="setDueOffset('${task.id}', 0)">Hoy</button>
         <button class="chip" onclick="setDueOffset('${task.id}', 1)">Mañana</button>
@@ -464,7 +482,7 @@ async function renderDetail() {
     </div>
     <div>
       <span class="field-label">Recordatorio</span>
-      <input id="detRem" type="datetime-local" value="${toLocalDatetimeValue(task.reminderAt)}" />
+      <input id="detRem" type="datetime-local" style="cursor:pointer" value="${toLocalDatetimeValue(task.reminderAt)}" />
       <div class="chip-row">
         <button class="chip" onclick="setReminderPreset('${task.id}', '1h')">En 1 hora</button>
         <button class="chip" onclick="setReminderPreset('${task.id}', '9am')">Mañana 9:00</button>
@@ -603,8 +621,12 @@ async function renderDetail() {
   document.getElementById("detMyDay").onchange = (e) => { task.myDay = e.target.checked ? todayStr() : null; touchEntity(task); saveState(); renderAll(); };
   document.getElementById("detImp").onchange = (e) => { task.important = e.target.checked; touchEntity(task); saveState(); renderAll(); };
   document.getElementById("detPriority").onchange = (e) => { task.priority = parseInt(e.target.value, 10) || 0; touchEntity(task); saveState(); renderAll(); };
-  document.getElementById("detDue").onchange = (e) => { task.dueDate = strToEpochDay(e.target.value); touchEntity(task); saveState(); renderAll(); };
-  document.getElementById("detRem").onchange = async (e) => {
+  const detDueEl = document.getElementById("detDue");
+  detDueEl.onclick = () => { try { detDueEl.showPicker?.(); } catch {} };
+  detDueEl.onchange = (e) => { task.dueDate = strToEpochDay(e.target.value); touchEntity(task); saveState(); renderAll(); };
+  const detRemEl = document.getElementById("detRem");
+  detRemEl.onclick = () => { try { detRemEl.showPicker?.(); } catch {} };
+  detRemEl.onchange = async (e) => {
     await ensureNotificationPermission();
     task.reminderAt = e.target.value ? new Date(e.target.value).getTime() : null;
     touchEntity(task); saveState(); renderAll();

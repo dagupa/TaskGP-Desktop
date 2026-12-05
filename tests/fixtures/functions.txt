@@ -204,3 +204,10 @@ activeListTemplates
 saveEditingListAsTemplate
 instantiateListTemplate
 deleteListTemplate
+renameTemplate
+renameListTemplate
+openTemplatesForTask
+openTemplatesForCurrentList
+applyTaskTemplateToTask
+applyListTemplateToList
+playFocusAlarm

@@ -51,10 +51,10 @@ function addTask() {
   saveState();
   renderAll();
 }
-function addTaskToNamedList(title, listName = "Tareas") {
+function addTaskToNamedList(title, listName = "Tareas", targetListId = null) {
   const trimmed = (title || "").trim();
   if (!trimmed) return;
-  const listId = ensureNamedList(listName);
+  const listId = targetListId || ensureNamedList(listName);
   const t = nowMs();
   const task = {
     id: uid(), listId, title: trimmed, note: "",

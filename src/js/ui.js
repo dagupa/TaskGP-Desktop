@@ -36,6 +36,24 @@ function playClick() {
   } catch {}
 }
 
+function playFocusAlarm() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [[1046.5, 0, 0.22], [1318.5, 0.16, 0.22], [1567.98, 0.32, 0.36]].forEach(([freq, delay, dur]) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + delay);
+      gain.gain.linearRampToValueAtTime(0.10, ctx.currentTime + delay + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + dur);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + delay);
+      osc.stop(ctx.currentTime + delay + dur);
+    });
+  } catch {}
+}
+
 function showToast(msg, onUndo) {
   const el = document.getElementById("toast");
   const act = document.getElementById("toastAction");
@@ -200,22 +218,30 @@ function openStatsModal() {
   openModal("statsModal");
 }
 
-function openListModal(lst = null) {
+let pendingListTemplateId = null;
+let selectedGroupId = null;
+
+function openListModal(lst = null, templateId = null) {
   editingListId = lst ? lst.id : null;
-  document.getElementById("listModalTitle").textContent = lst ? "Editar lista" : "Nueva lista";
+  pendingListTemplateId = (!lst && templateId) ? templateId : null;
+  const tpl = pendingListTemplateId ? (state.listTemplates || []).find(x => x.id === pendingListTemplateId && !x.deleted) : null;
+  document.getElementById("listModalTitle").textContent = lst ? "Editar lista" : (tpl ? `Nueva lista (${tpl.name})` : "Nueva lista");
   document.getElementById("listNameInput").value = lst ? lst.name : "";
   document.getElementById("deleteListBtn").style.display = lst ? "inline-block" : "none";
   const tplListBtn = document.getElementById("saveListTplBtn");
   if (tplListBtn) tplListBtn.style.display = lst ? "inline-block" : "none";
-  modalColor = lst ? androidIntToHex(lst.color) : PRESET_COLORS[0];
-  modalIcon = lst ? (lst.icon || "list") : "list";
+  const useListTplBtn = document.getElementById("useListTplBtn");
+  if (useListTplBtn) useListTplBtn.style.display = lst ? "none" : "inline-block";
+  modalColor = lst ? androidIntToHex(lst.color) : (tpl && tpl.color != null ? androidIntToHex(tpl.color) : PRESET_COLORS[0]);
+  modalIcon = lst ? (lst.icon || "list") : (tpl ? (tpl.icon || "list") : "list");
   const groups = activeListGroups();
   const groupWrap = document.getElementById("listGroupWrap");
   const groupSel = document.getElementById("listGroupSelect");
   if (groupWrap && groupSel) {
     groupWrap.style.display = groups.length > 0 ? "block" : "none";
     groupSel.innerHTML = `<option value="">Sin grupo</option>` + groups.map(g => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join("");
-    groupSel.value = (lst && lst.groupId && groups.some(g => g.id === lst.groupId)) ? lst.groupId : "";
+    const defaultGroupId = (!lst && selectedGroupId && groups.some(g => g.id === selectedGroupId)) ? selectedGroupId : "";
+    groupSel.value = (lst && lst.groupId && groups.some(g => g.id === lst.groupId)) ? lst.groupId : defaultGroupId;
   }
   renderColorGrid();
   renderIconGrid();
@@ -255,6 +281,12 @@ function saveListModal() {
   if (editingListId) {
     const lst = state.lists.find(l => l.id === editingListId);
     if (lst) { lst.name = name; lst.color = hexToAndroidInt(modalColor); lst.icon = modalIcon; lst.groupId = groupId; touchEntity(lst, t); }
+  } else if (pendingListTemplateId) {
+    const tplId = pendingListTemplateId;
+    pendingListTemplateId = null;
+    closeModal("listModalBackdrop");
+    instantiateListTemplate(tplId, name, hexToAndroidInt(modalColor), modalIcon, groupId);
+    return;
   } else {
     const l = { id: uid(), name, color: hexToAndroidInt(modalColor), icon: modalIcon, groupId, position: t, updatedAt: t, hlc: hlcTick(), deleted: false };
     state.lists.push(l);
@@ -377,7 +409,8 @@ function saveQuickTaskModal() {
   const inp = document.getElementById("quickTaskTitleInput");
   const title = inp.value.trim();
   if (!title) return;
-  addTaskToNamedList(title, "Tareas");
+  const activeLst = activeLists().find(l => l.id === currentSource);
+  addTaskToNamedList(title, "Tareas", activeLst ? activeLst.id : null);
   closeModal("quickTaskModalBackdrop");
 }
 
@@ -688,7 +721,7 @@ function _tickPomodoro() {
     renderPomodoroBar();
     return;
   }
-  playDing();
+  playFocusAlarm();
   if (pomodoroState.mode === "work") {
     const tStr = todayStr();
     const prev = state.pomodoroStats?.date === tStr ? (state.pomodoroStats.count || 0) : 0;
@@ -742,12 +775,15 @@ function renderPomodoroBar() {
 function saveTaskAsTemplate(taskId) {
   const tk = state.tasks.find(t => t.id === taskId && !t.deleted);
   if (!tk) return;
+  const custom = prompt("Nombre de la plantilla:", tk.title);
+  if (custom == null) return;
+  const tplTitle = custom.trim() || tk.title;
   const t = nowMs();
   if (!Array.isArray(state.templates)) state.templates = [];
   const steps = state.steps.filter(s => !s.deleted && s.taskId === tk.id).sort((a, b) => a.position - b.position).map(s => s.title);
   state.templates.push({
     id: uid(),
-    title: tk.title,
+    title: tplTitle,
     note: tk.note || "",
     important: !!tk.important,
     priority: tk.priority ?? 0,
@@ -759,9 +795,34 @@ function saveTaskAsTemplate(taskId) {
     deleted: false,
   });
   saveState();
-  showToast(`Plantilla «${tk.title}» guardada`);
+  showToast(`Plantilla «${tplTitle}» guardada`);
 }
-function openTemplatesModal() {
+function renameTemplate(templateId) {
+  const tp = (state.templates || []).find(x => x.id === templateId && !x.deleted);
+  if (!tp) return;
+  const next = prompt("Nuevo nombre de la plantilla:", tp.title);
+  if (next == null || !next.trim()) return;
+  tp.title = next.trim();
+  touchEntity(tp);
+  saveState();
+  openTemplatesModal();
+}
+let _tplTargetTaskId = null;
+let _tplTargetListId = null;
+function openTemplatesForTask(taskId) {
+  _tplTargetTaskId = taskId;
+  _tplTargetListId = null;
+  openTemplatesModal();
+}
+function openTemplatesForCurrentList() {
+  const lst = activeLists().find(l => l.id === currentSource);
+  if (!lst) return;
+  _tplTargetListId = lst.id;
+  _tplTargetTaskId = null;
+  openTemplatesModal();
+}
+function openTemplatesModal(resetTargets = false) {
+  if (resetTargets) { _tplTargetTaskId = null; _tplTargetListId = null; }
   const ltWrap = document.getElementById("listTemplatesList");
   if (ltWrap) {
     ltWrap.innerHTML = "";
@@ -773,12 +834,25 @@ function openTemplatesModal() {
         const row = document.createElement("div");
         row.className = "picker-row";
         const cntTxt = lt.tasks?.length ? ` (${lt.tasks.length} tareas)` : "";
+        const actionLabel = _tplTargetListId ? "Cargar" : "Crear";
         row.innerHTML = `<span style="color:${androidIntToHex(lt.color ?? -14326577)};">${ICON_MAP[lt.icon] || "☰"}</span>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(lt.name)}${escapeHtml(cntTxt)}</span>
-          <button class="btn primary" style="padding:3px 8px;font-size:12px;">Crear</button>
+          <button class="btn primary" style="padding:3px 8px;font-size:12px;">${actionLabel}</button>
+          <button class="btn" style="padding:3px 8px;font-size:12px;" title="Renombrar plantilla">✎</button>
           <button class="btn" style="padding:3px 8px;font-size:12px;" title="Eliminar plantilla">✕</button>`;
-        const [useBtn, delBtn] = row.querySelectorAll("button");
-        useBtn.onclick = () => { instantiateListTemplate(lt.id); closeModal("templatesModalBackdrop"); };
+        const [useBtn, renBtn, delBtn] = row.querySelectorAll("button");
+        useBtn.onclick = () => {
+          if (_tplTargetListId) {
+            applyListTemplateToList(_tplTargetListId, lt.id);
+            _tplTargetListId = null;
+            closeModal("templatesModalBackdrop");
+          } else {
+            _tplTargetListId = null;
+            closeModal("templatesModalBackdrop");
+            openListModal(null, lt.id);
+          }
+        };
+        renBtn.onclick = () => renameListTemplate(lt.id);
         delBtn.onclick = () => { deleteListTemplate(lt.id); openTemplatesModal(); };
         ltWrap.appendChild(row);
       });
@@ -795,11 +869,19 @@ function openTemplatesModal() {
       const row = document.createElement("div");
       row.className = "picker-row";
       const stepsTxt = tp.steps?.length ? ` (${tp.steps.length} pasos)` : "";
+      const actionLabel = _tplTargetTaskId ? "Cargar" : "Usar";
       row.innerHTML = `<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tp.title)}${escapeHtml(stepsTxt)}</span>
-        <button class="btn primary" style="padding:3px 8px;font-size:12px;">Usar</button>
+        <button class="btn primary" style="padding:3px 8px;font-size:12px;">${actionLabel}</button>
+        <button class="btn" style="padding:3px 8px;font-size:12px;" title="Renombrar plantilla">✎</button>
         <button class="btn" style="padding:3px 8px;font-size:12px;" title="Eliminar plantilla">✕</button>`;
-      const [useBtn, delBtn] = row.querySelectorAll("button");
-      useBtn.onclick = () => { instantiateTemplate(tp.id); closeModal("templatesModalBackdrop"); };
+      const [useBtn, renBtn, delBtn] = row.querySelectorAll("button");
+      useBtn.onclick = () => {
+        if (_tplTargetTaskId) applyTaskTemplateToTask(_tplTargetTaskId, tp.id);
+        else instantiateTemplate(tp.id);
+        _tplTargetTaskId = null;
+        closeModal("templatesModalBackdrop");
+      };
+      renBtn.onclick = () => renameTemplate(tp.id);
       delBtn.onclick = () => { deleteTemplate(tp.id); openTemplatesModal(); };
       wrap.appendChild(row);
     });
@@ -854,6 +936,9 @@ function saveEditingListAsTemplate() {
   if (!editingListId) return;
   const lst = state.lists.find(l => l.id === editingListId && !l.deleted);
   if (!lst) return;
+  const custom = prompt("Nombre de la plantilla de lista:", lst.name);
+  if (custom == null) return;
+  const tplName = custom.trim() || lst.name;
   const t = nowMs();
   if (!Array.isArray(state.listTemplates)) state.listTemplates = [];
   const openTasks = state.tasks.filter(tk => !tk.deleted && tk.listId === lst.id && tk.completedAt == null)
@@ -869,7 +954,7 @@ function saveEditingListAsTemplate() {
   }));
   state.listTemplates.push({
     id: uid(),
-    name: lst.name,
+    name: tplName,
     color: lst.color ?? hexToAndroidInt("#265396"),
     icon: lst.icon || "list",
     tasks,
@@ -879,19 +964,30 @@ function saveEditingListAsTemplate() {
   });
   saveState();
   closeModal("listModalBackdrop");
-  showToast(`Plantilla de lista «${lst.name}» guardada (${tasks.length} tareas)`);
+  showToast(`Plantilla de lista «${tplName}» guardada (${tasks.length} tareas)`);
 }
-function instantiateListTemplate(templateId) {
+function renameListTemplate(templateId) {
+  const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);
+  if (!lt) return;
+  const next = prompt("Nuevo nombre de la plantilla:", lt.name);
+  if (next == null || !next.trim()) return;
+  lt.name = next.trim();
+  touchEntity(lt);
+  saveState();
+  openTemplatesModal();
+}
+function instantiateListTemplate(templateId, customName = null, customColor = null, customIcon = null, customGroupId = null) {
   const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);
   if (!lt) return;
   const t = nowMs();
   const listId = uid();
+  const listName = (customName && customName.trim()) ? customName.trim() : lt.name;
   state.lists.push({
     id: listId,
-    name: lt.name,
-    color: lt.color ?? hexToAndroidInt("#265396"),
-    icon: lt.icon || "list",
-    groupId: null,
+    name: listName,
+    color: customColor ?? lt.color ?? hexToAndroidInt("#265396"),
+    icon: customIcon || lt.icon || "list",
+    groupId: customGroupId || null,
     position: t,
     updatedAt: t,
     hlc: hlcTick(),
@@ -925,7 +1021,66 @@ function instantiateListTemplate(templateId) {
   currentSource = listId;
   saveState();
   renderAll();
-  showToast(`Lista «${lt.name}» creada desde plantilla`);
+  showToast(`Lista «${listName}» creada desde plantilla`);
+}
+function applyTaskTemplateToTask(taskId, templateId) {
+  const tp = (state.templates || []).find(x => x.id === templateId && !x.deleted);
+  const tk = state.tasks.find(t => t.id === taskId && !t.deleted);
+  if (!tp || !tk) return;
+  const t = nowMs();
+  tk.note = tp.note || "";
+  tk.important = !!tp.important;
+  tk.priority = tp.priority ?? 0;
+  tk.repeatRule = tp.repeatRule ?? null;
+  tk.repeatFromCompletion = !!tp.repeatFromCompletion;
+  touchEntity(tk, t);
+  state.steps.filter(s => !s.deleted && s.taskId === tk.id).forEach(s => { s.deleted = true; touchEntity(s, t); });
+  (tp.steps || []).forEach((stTitle, idx) => {
+    state.steps.push({ id: uid(), taskId: tk.id, title: stTitle, done: false, position: t + idx, updatedAt: t, hlc: hlcTick(), deleted: false });
+  });
+  saveState();
+  renderAll();
+}
+function applyListTemplateToList(listId, templateId) {
+  const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);
+  const lst = state.lists.find(l => l.id === listId && !l.deleted);
+  if (!lt || !lst) return;
+  const t = nowMs();
+  lst.color = lt.color ?? hexToAndroidInt("#265396");
+  lst.icon = lt.icon || "list";
+  touchEntity(lst, t);
+  state.tasks.filter(tk => !tk.deleted && tk.listId === lst.id).forEach(tk => {
+    tk.deleted = true; touchEntity(tk, t);
+    state.steps.filter(s => !s.deleted && s.taskId === tk.id).forEach(s => { s.deleted = true; touchEntity(s, t); });
+    state.attachments.filter(a => !a.deleted && a.taskId === tk.id).forEach(a => { a.deleted = true; touchEntity(a, t); });
+  });
+  (lt.tasks || []).forEach((tk, idx) => {
+    const taskId = uid();
+    state.tasks.push({
+      id: taskId,
+      listId: lst.id,
+      title: tk.title,
+      note: tk.note || "",
+      dueDate: null,
+      reminderAt: null,
+      important: !!tk.important,
+      priority: tk.priority ?? 0,
+      myDay: null,
+      repeatRule: tk.repeatRule ?? null,
+      repeatFromCompletion: !!tk.repeatFromCompletion,
+      repeatSourceId: null,
+      completedAt: null,
+      position: t + idx,
+      updatedAt: t,
+      hlc: hlcTick(),
+      deleted: false,
+    });
+    (tk.steps || []).forEach((stTitle, sIdx) => {
+      state.steps.push({ id: uid(), taskId, title: stTitle, done: false, position: t + sIdx, updatedAt: t, hlc: hlcTick(), deleted: false });
+    });
+  });
+  saveState();
+  renderAll();
 }
 function deleteListTemplate(templateId) {
   const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);

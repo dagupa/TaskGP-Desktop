@@ -103,8 +103,13 @@ async function getAttachmentBlob(id) {
 }
 async function deleteAttachmentBlob(id) {
   const db = await openAttDB();
-  const tx = db.transaction("files", "readwrite");
-  tx.objectStore("files").delete(id);
+  return new Promise((res) => {
+    const tx = db.transaction("files", "readwrite");
+    tx.objectStore("files").delete(id);
+    tx.oncomplete = () => res();
+    tx.onerror = () => res();
+    tx.onabort = () => res();
+  });
 }
 
 function createDefaultState() {

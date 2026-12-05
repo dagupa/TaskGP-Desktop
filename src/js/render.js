@@ -156,6 +156,8 @@ function renderTasks() {
   }
 
   let items = filterTasksForSource(currentSource, search);
+  visibleTaskIds = items.map(t => t.id);
+  for (const id of [...selectedTaskIds]) if (!visibleTaskIds.includes(id)) selectedTaskIds.delete(id);
   let pending = items.filter(t => t.completedAt == null);
   let completed = items.filter(t => t.completedAt != null);
 
@@ -174,8 +176,8 @@ function renderTasks() {
   const makeCard = (task) => {
     const done = task.completedAt != null;
     const card = document.createElement("div");
-    card.className = "task-card" + (done ? " done" : "") + (task.id === selectedTaskId ? " selected" : "");
-    if (!done && sort === "manual" && currentSource !== "planned") {
+    card.className = "task-card" + (done ? " done" : "") + (task.id === selectedTaskId && !selectionMode ? " selected" : "") + (selectionMode && selectedTaskIds.has(task.id) ? " selected" : "");
+    if (!selectionMode && !done && sort === "manual" && currentSource !== "planned") {
       card.draggable = true;
       card.ondragstart = () => { dragTaskId = task.id; };
       card.ondragover = (e) => e.preventDefault();
@@ -224,7 +226,7 @@ function renderTasks() {
     if (atts.length > 0) metaParts.push(`<span>📎${atts.length}</span>`);
 
     card.innerHTML = `
-      <div class="chk">${done ? "✓" : ""}</div>
+      <div class="chk">${selectionMode ? (selectedTaskIds.has(task.id) ? "☑" : "☐") : (done ? "✓" : "")}</div>
       <div class="info">
         <div class="title">${escapeHtml(task.title)}</div>
         ${metaParts.length ? `<div class="meta">${metaParts.join("")}</div>` : ""}
@@ -232,11 +234,11 @@ function renderTasks() {
       <button class="icon-btn ${task.important ? "starred" : ""}" title="Importante">${task.important ? "★" : "☆"}</button>
       <button class="icon-btn" title="Eliminar">🗑</button>
     `;
-    card.querySelector(".chk").onclick = (e) => { e.stopPropagation(); toggleTaskDone(task.id); };
+    card.querySelector(".chk").onclick = (e) => { e.stopPropagation(); if (selectionMode) toggleTaskSelection(task.id); else toggleTaskDone(task.id); };
     const btns = card.querySelectorAll(".icon-btn");
     btns[0].onclick = (e) => { e.stopPropagation(); task.important = !task.important; touchEntity(task); saveState(); renderAll(); };
     btns[1].onclick = (e) => { e.stopPropagation(); deleteTaskWithUndo(task.id); };
-    card.onclick = () => { selectedTaskId = task.id; renderAll(); };
+    card.onclick = () => { if (selectionMode) { toggleTaskSelection(task.id); return; } selectedTaskId = task.id; renderAll(); };
     return card;
   };
 
@@ -283,6 +285,7 @@ function renderTasks() {
     container.appendChild(hdr);
     if (showCompleted) completed.forEach(t => container.appendChild(makeCard(t)));
   }
+  renderBatchBar();
 }
 
 function renderSuggestions() {
@@ -311,13 +314,10 @@ function renderSuggestions() {
     cb.style.cssText = "width:18px;height:18px;cursor:pointer;";
     cb.onclick = (e) => {
       e.stopPropagation();
-      if (isDone) playClick(); else playDing();
-      t.completedAt = isDone ? null : nowMs();
-      touchEntity(t);
       document.getElementById("newTaskInput").value = "";
       renderSuggestions();
-      saveState();
-      renderAll();
+      if (isDone) playClick();
+      toggleTaskDone(t.id);
       if (isDone) showToast(`«${t.title}» marcada como pendiente`);
     };
     row.onclick = () => {

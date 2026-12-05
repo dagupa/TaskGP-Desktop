@@ -234,3 +234,107 @@ test("solo device waits 24h before clearing pending_ghost_prune and 60d cap clea
   assert.equal(b.meta.pendingGhostPrune, false);
   assert.ok(expRes.warning);
 });
+
+test("listGroups sync across full and incremental snapshots and prune/purge cleanly", async () => {
+  const folder = new InMemoryFolder();
+  const clock = { now: BASE };
+  const a = makeDevice("A", clock, folder);
+  const b = makeDevice("B", clock, folder);
+
+  a.state.listGroups = [
+    { id: "g1", name: "Trabajo", color: -14326577, icon: "folder", position: 1, updatedAt: clock.now, hlc: hlc.HlcClockEngine.format(clock.now, 0, "devA"), deleted: false },
+  ];
+  clock.now += 1;
+  a.state.lists[0].groupId = "g1";
+  a.state.lists[0].updatedAt = clock.now;
+  a.state.lists[0].hlc = hlc.HlcClockEngine.format(clock.now, 0, "devA");
+  await a.sync();
+  await b.sync();
+  assert.equal(b.state.listGroups.length, 1);
+  assert.equal(b.state.listGroups[0].name, "Trabajo");
+  assert.equal(b.state.lists[0].groupId, "g1");
+
+  // Incremental listGroup update
+  clock.now += HOUR;
+  a.state.listGroups.push({
+    id: "g2", name: "Personal", color: -14326577, icon: "folder", position: 2, updatedAt: clock.now, hlc: hlc.HlcClockEngine.format(clock.now, 0, "devA"), deleted: false,
+  });
+  const incRes = await a.sync();
+  assert.equal(incRes.incremental, true);
+  clock.now += HOUR;
+  await b.sync();
+  assert.equal(b.state.listGroups.length, 2);
+
+  // Borrado lógico de grupo se propaga y su tombstone se purga a los 30 días tras snapshot completo
+  clock.now += HOUR;
+  const g1 = a.state.listGroups.find(g => g.id === "g1");
+  g1.deleted = true;
+  g1.updatedAt = clock.now;
+  g1.hlc = hlc.HlcClockEngine.format(clock.now, 0, "devA");
+  await a.sync();
+  clock.now += HOUR;
+  await b.sync();
+  assert.equal(b.state.listGroups.find(g => g.id === "g1").deleted, true);
+
+  clock.now += 31 * DAY;
+  await a.sync(true);
+  assert.ok(!a.state.listGroups.some(g => g.id === "g1"));
+});
+
+test("parseNaturalLanguageTask mirrors Android parser", () => {
+  const today = new Date(2026, 11, 4); // viernes
+  const p = util.parseNaturalLanguageTask("Llamar al médico mañana a las 17:30 importante cada semana", today);
+  assert.equal(p.title, "Llamar al médico");
+  assert.equal(p.important, true);
+  assert.equal(p.repeatRule, "WEEKLY");
+  assert.equal(p.dueDate, util.dateToEpochDay(new Date(2026, 11, 5)));
+  assert.equal(p.reminderAt, new Date(2026, 11, 5, 17, 30).getTime());
+  assert.equal(p.hasMetadata, true);
+
+  const w = util.parseNaturalLanguageTask("Reunión el viernes", today);
+  assert.equal(w.dueDate, util.dateToEpochDay(new Date(2026, 11, 11)));
+
+  const t = util.parseNaturalLanguageTask("Comprar pan a las 9", today);
+  assert.equal(t.dueDate, util.dateToEpochDay(today));
+  assert.equal(t.reminderAt, new Date(2026, 11, 4, 9, 0).getTime());
+
+  const plain = util.parseNaturalLanguageTask("Comprar leche", today);
+  assert.equal(plain.hasMetadata, false);
+  assert.equal(plain.title, "Comprar leche");
+});
+
+test("forceRestore applies non-deleted snapshot items over newer local data and re-stamps", () => {
+  const local = {
+    lists: [{ id: "l1", name: "Local", color: 1, icon: "list", groupId: null, position: 1, updatedAt: BASE + 100, hlc: hlc.HlcClockEngine.format(BASE + 100, 0, "devA"), deleted: false }],
+    tasks: [], steps: [], attachments: [], tags: [], taskTags: [], savedViews: [], listGroups: [],
+  };
+  const json = syncCore.encodeSnapshot({
+    deviceId: "bk",
+    lists: [{ id: "l1", name: "Backup", color: 1, icon: "list", position: 1, updatedAt: BASE, hlc: hlc.HlcClockEngine.format(BASE, 0, "bk"), deleted: false }],
+    exportedAt: BASE,
+  });
+  const engine = new hlc.HlcClockEngine("devA", 0, 0, () => BASE + 200);
+  syncCore.mergeSnapshotIntoState(local, json, { nowProvider: () => BASE + 200, hlcTickFn: () => engine.tick(), forceRestore: true });
+  assert.equal(local.lists[0].name, "Backup");
+  assert.ok(local.lists[0].updatedAt >= BASE + 200);
+  assert.ok(local.lists[0].hlc > hlc.HlcClockEngine.format(BASE + 100, 0, "devA"));
+
+  const normal = { ...local, lists: [{ ...local.lists[0], name: "Newer", updatedAt: BASE + 900, hlc: hlc.HlcClockEngine.format(BASE + 900, 0, "devA") }] };
+  syncCore.mergeSnapshotIntoState(normal, json, { nowProvider: () => BASE + 1000 });
+  assert.equal(normal.lists[0].name, "Newer");
+});
+
+test("ZIP backup writer/reader round-trips entries (stored)", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(path.join(jsDir, "importers.js"), "utf8");
+  const api = new Function(`${src}; return { buildZip, readZip, crc32 };`)();
+  const enc = new TextEncoder();
+  const zip = api.buildZip([
+    { name: "snapshot.json", data: enc.encode('{"version":2}') },
+    { name: "attachments/abc123", data: new Uint8Array([1, 2, 3, 4, 255]) },
+  ]);
+  const map = await api.readZip(await zip.arrayBuffer());
+  assert.equal(new TextDecoder().decode(map.get("snapshot.json")), '{"version":2}');
+  assert.deepEqual([...map.get("attachments/abc123")], [1, 2, 3, 4, 255]);
+  assert.equal(api.crc32(enc.encode("123456789")), 0xCBF43926);
+});

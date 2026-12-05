@@ -55,7 +55,10 @@ let dragListId = null;
 let dragGroupId = null;
 let cameraStream = null;
 let cameraTaskId = null;
-let firedReminders = new Set();
+let firedReminders = new Map(); // taskId -> reminderAt ya notificado
+let selectionMode = false;
+const selectedTaskIds = new Set();
+let visibleTaskIds = [];
 let lastDigestDate = null;
 function activeListGroups() { return (state.listGroups || []).filter(g => !g.deleted).sort((a, b) => a.position - b.position); }
 function activeLists() { return state.lists.filter(l => !l.deleted).sort((a, b) => a.position - b.position); }
@@ -85,6 +88,7 @@ function ensureNamedList(name = "Tareas") {
   return l.id;
 }
 
+function tasksForSource(src) { return filterTasksForSource(src, ""); }
 function filterTasksForSource(src, search) {
   const all = activeTasks();
   const q = search.trim().toLowerCase();
@@ -114,7 +118,7 @@ function filterTasksForSource(src, search) {
       const df = view.dueFilter || "ALL";
       if (df === "TODAY") return t.dueDate === tEpoch;
       if (df === "OVERDUE") return t.dueDate != null && t.dueDate < tEpoch && t.completedAt == null;
-      if (df === "UPCOMING") return t.dueDate != null && t.dueDate > tEpoch;
+      if (df === "UPCOMING") return t.dueDate != null && t.dueDate >= tEpoch;
       if (df === "NONE") return t.dueDate == null;
       return true;
     });

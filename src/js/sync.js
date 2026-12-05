@@ -1,4 +1,5 @@
 let _autoSyncTimer = null;
+let _syncInFlight = null;
 
 function buildSnapshotJson() {
   return encodeSnapshot({
@@ -55,55 +56,62 @@ async function _resolveSyncDirHandle(requestIfPrompt = true) {
 }
 
 async function syncSyncthing(fullRecovery = false, { silentIfNoFolder = false } = {}) {
-  const handle = await _resolveSyncDirHandle(!silentIfNoFolder);
-  if (!handle) {
-    if (silentIfNoFolder) return null;
-    return pickSyncFolder();
-  }
-  state.syncMeta = state.syncMeta || {
-    lastExportedAt: 0, lastFullExportAt: 0, lastSyncAt: {},
-    pendingGhostPrune: false, pendingGhostPruneSince: 0, pendingGhostPruneFirstEmptyAt: 0,
-    autoIntervalMs: 0, lastStatus: null,
-  };
-  try {
-    const store = createBrowserSyncFolderStore(handle);
-    const res = await syncWithStore({
-      stateObj: state,
-      store,
-      syncMeta: state.syncMeta,
-      fullRecovery,
-      nowProvider: nowMs,
-      hlcTickFn: hlcTick,
-      hlcObserveFn: hlcObserve,
-      onAfterMerge: () => syncAttachmentFilesWithFolder(handle, state),
-    });
-    await deleteUnreferencedRemoteAttachmentFiles(handle, state, res.deletedAttachmentCandidates);
-    // Permitir que recordatorios reprogramados o reabiertos tras sync vuelvan a evaluarse
-    const now = nowMs();
-    for (const tid of Array.from(firedReminders)) {
-      const tk = state.tasks.find(x => x.id === tid && !x.deleted);
-      if (!tk || tk.completedAt != null || (tk.reminderAt && tk.reminderAt > now)) {
-        firedReminders.delete(tid);
-      }
+  if (_syncInFlight) return _syncInFlight;
+  const run = (async () => {
+    const handle = await _resolveSyncDirHandle(!silentIfNoFolder);
+    if (!handle) {
+      if (silentIfNoFolder) return null;
+      return pickSyncFolder();
     }
-    saveState();
-    renderAll();
-    if (!silentIfNoFolder) {
-      const msg = `Sync: ${res.mergedLists} listas, ${res.mergedTasks} tareas, ${res.mergedSteps} pasos` +
-        (res.prunedStaleGhosts > 0 ? ` (${res.prunedStaleGhosts} antiguos descartados)` : "");
-      showToast(msg);
-    }
-    return res;
-  } catch (err) {
-    state.syncMeta.lastStatus = {
-      timestamp: nowMs(),
-      mergedLists: 0, mergedTasks: 0, mergedSteps: 0, mergedAttachments: 0,
-      purgedTombstones: 0, prunedStaleGhosts: 0, failedRemoteFiles: 0,
-      warning: null, error: err?.message || String(err),
+    state.syncMeta = state.syncMeta || {
+      lastExportedAt: 0, lastFullExportAt: 0, lastSyncAt: {},
+      pendingGhostPrune: false, pendingGhostPruneSince: 0, pendingGhostPruneFirstEmptyAt: 0,
+      autoIntervalMs: 0, lastStatus: null,
     };
-    saveState();
-    if (!silentIfNoFolder) showToast(`Error de sync: ${state.syncMeta.lastStatus.error}`);
-    return null;
+    try {
+      const store = createBrowserSyncFolderStore(handle);
+      const res = await syncWithStore({
+        stateObj: state,
+        store,
+        syncMeta: state.syncMeta,
+        fullRecovery,
+        nowProvider: nowMs,
+        hlcTickFn: hlcTick,
+        hlcObserveFn: hlcObserve,
+        onAfterMerge: () => syncAttachmentFilesWithFolder(handle, state),
+      });
+      await deleteUnreferencedRemoteAttachmentFiles(handle, state, res.deletedAttachmentCandidates);
+      // Adjuntos eliminados remotamente: liberar el blob local (como Android borra el fichero local).
+      for (const cand of (res.deletedAttachmentCandidates || [])) {
+        if (cand && cand.id) await deleteAttachmentBlob(cand.id);
+      }
+      if (typeof flushState === "function") await flushState();
+      else saveState();
+      renderAll();
+      if (!silentIfNoFolder) {
+        const msg = `Sync: ${res.mergedLists} listas, ${res.mergedTasks} tareas, ${res.mergedSteps} pasos` +
+          (res.prunedStaleGhosts > 0 ? ` (${res.prunedStaleGhosts} antiguos descartados)` : "");
+        showToast(msg);
+      }
+      return res;
+    } catch (err) {
+      state.syncMeta.lastStatus = {
+        timestamp: nowMs(),
+        mergedLists: 0, mergedTasks: 0, mergedSteps: 0, mergedAttachments: 0,
+        purgedTombstones: 0, prunedStaleGhosts: 0, failedRemoteFiles: 0,
+        warning: null, error: err?.message || String(err),
+      };
+      if (typeof flushState === "function") await flushState();
+      else saveState();
+      if (!silentIfNoFolder) showToast(`Error de sync: ${state.syncMeta.lastStatus.error}`);
+      return null;
+    }
+  })();
+  _syncInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (_syncInFlight === run) _syncInFlight = null;
   }
 }
 

@@ -166,6 +166,24 @@ async function toggleDigest(val) {
 }
 function changeDigestTime(val) { state.digestTime = val || "09:00"; saveState(); }
 
+function openStatsModal() {
+  const stats = computeTaskStats(state.tasks);
+  const max = Math.max(1, ...stats.weekly.map(w => w.count));
+  document.getElementById("statsSummary").innerHTML =
+    `<div><strong>${stats.total}</strong> tareas completadas en total</div>` +
+    `<div>🔥 Racha actual: <strong>${stats.streak}</strong> ${stats.streak === 1 ? "día" : "días"}</div>`;
+  document.getElementById("statsWeeks").innerHTML = stats.weekly.map(w => {
+    const label = w.weekStart.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+    const pct = Math.round((w.count / max) * 100);
+    return `<div style="display:flex;align-items:center;gap:8px;font-size:12px;margin:3px 0;">` +
+      `<span style="width:56px;color:var(--muted);">${escapeHtml(label)}</span>` +
+      `<div style="flex:1;background:var(--border);border-radius:4px;height:12px;overflow:hidden;">` +
+      `<div style="width:${pct}%;height:100%;background:var(--primary);"></div></div>` +
+      `<span style="width:24px;text-align:right;">${w.count}</span></div>`;
+  }).join("");
+  openModal("statsModal");
+}
+
 function openListModal(lst = null) {
   editingListId = lst ? lst.id : null;
   document.getElementById("listModalTitle").textContent = lst ? "Editar lista" : "Nueva lista";
@@ -234,6 +252,8 @@ function deleteEditingList() {
   state.tasks.filter(tk => tk.listId === editingListId && !tk.deleted).forEach(tk => {
     tk.deleted = true; touchEntity(tk, t);
     state.steps.filter(s => s.taskId === tk.id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+    state.attachments.filter(a => a.taskId === tk.id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
+    if (typeof firedReminders !== "undefined") firedReminders.delete(tk.id);
   });
   if (currentSource === editingListId) currentSource = "myday";
   selectedTaskId = null;

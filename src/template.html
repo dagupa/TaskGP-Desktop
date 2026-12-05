@@ -48,7 +48,7 @@
         <button class="btn" onclick="openModal('helpModal')">❓ Ayuda</button>
         <button class="btn" onclick="openModal('aboutModal')">ℹ Acerca</button>
       </div>
-      <input id="importFile" type="file" accept=".json,.csv,.txt" style="display:none" onchange="importAnyFile(event)" />
+      <input id="importFile" type="file" accept=".json,.csv,.txt,.zip" style="display:none" onchange="importAnyFile(event)" />
     </div>
   </aside>
 
@@ -62,10 +62,26 @@
         <option value="important">Importancia</option>
         <option value="alpha">Alfabético</option>
       </select>
+      <button class="btn" id="selectModeBtn" onclick="toggleSelectionMode()" title="Seleccionar varias tareas">☐ Seleccionar</button>
     </div>
     <div class="task-list" id="taskList"></div>
     <div id="suggestBox" style="display:none;border-top:1px solid var(--border);background:var(--surface);max-height:180px;overflow-y:auto;"></div>
-    <div class="add-bar">
+    <div id="batchBar" class="add-bar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;">
+      <span id="batchCount" style="font-size:13px;font-weight:600;"></span>
+      <button class="btn" onclick="selectAllVisibleTasks()">Todas</button>
+      <button class="btn" onclick="batchCompleteSelected()">✓ Completar</button>
+      <button class="btn" onclick="batchAddToMyDay()">☀ Mi día</button>
+      <select id="batchPrioritySelect" onchange="batchSetPriority(this.value)">
+        <option value="">Prioridad…</option>
+        <option value="0">Ninguna</option>
+        <option value="1">Baja</option>
+        <option value="2">Media</option>
+        <option value="3">Alta</option>
+      </select>
+      <select id="batchListSelect" onchange="batchMoveToList(this.value)"></select>
+      <button class="btn danger" onclick="batchDeleteSelected()">🗑 Eliminar</button>
+    </div>
+    <div class="add-bar" id="addBar">
       <input id="newTaskInput" type="text" placeholder="Añadir tarea y pulsar Enter..." />
       <button class="btn" id="voiceTaskBtn" onclick="startVoiceInput('newTaskInput')" title="Dictar tarea por voz">🎤</button>
       <button class="btn primary" onclick="addTask()">+ Añadir</button>
@@ -272,7 +288,10 @@
         <button class="btn" onclick="syncSyncthing(true)">🔄 Sincronización completa (recuperación)</button>
         <div class="btn-row">
           <button class="btn" onclick="exportSnapshotFile()">⬇ Exportar JSON</button>
-          <button class="btn" onclick="document.getElementById('importFile').click()" title="Importar Sync JSON o Microsoft To Do JSON/CSV">⬆ Importar</button>
+          <button class="btn" onclick="document.getElementById('importFile').click()" title="Importar Sync JSON, copia ZIP o Microsoft To Do JSON/CSV">⬆ Importar</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn" onclick="exportBackupZip()" title="Copia completa con adjuntos (compatible con Android)">📦 Copia ZIP</button>
         </div>
         <div class="toggle-row" id="storagePersistRow" style="font-size:12px;color:var(--muted);">
           <span>💾 Almacenamiento persistente</span>
@@ -281,7 +300,21 @@
         <div id="syncLastStatusText" style="font-size:12px;color:var(--muted);white-space:pre-line;"></div>
       </div>
 
+      <button class="btn" onclick="closeModal('settingsModal'); openStatsModal()">📊 Estadísticas</button>
       <button class="btn primary" onclick="closeModal('settingsModal')">Cerrar</button>
+    </div>
+  </div>
+
+  <!-- Modal Estadísticas -->
+  <div class="modal-backdrop" id="statsModal">
+    <div class="modal">
+      <h3>📊 Estadísticas</h3>
+      <div id="statsSummary" style="display:flex;flex-direction:column;gap:4px;font-size:14px;"></div>
+      <span class="field-label">Completadas por semana (últimas 8)</span>
+      <div id="statsWeeks"></div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button class="btn primary" onclick="closeModal('statsModal')">Cerrar</button>
+      </div>
     </div>
   </div>
 

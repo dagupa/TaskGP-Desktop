@@ -233,10 +233,22 @@ function shouldApplyRemote(localExists, localHlc, localUpdatedAt, remoteHlc, rem
   return HlcClockEngine.isRemoteNewer(remoteHlc, remoteUpdatedAt, localHlc, localUpdatedAt);
 }
 
-function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.now(), lastFullExportAt = 0, hlcObserveFn = () => {} } = {}) {
+function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.now(), lastFullExportAt = 0, hlcObserveFn = () => {}, hlcTickFn = () => "", forceRestore = false } = {}) {
   const snapshot = decodeSnapshot(jsonText);
   const hasSyncedBefore = lastFullExportAt > 0;
-  const staleMissingCutoff = (snapshot.stale && hasSyncedBefore) ? (nowProvider() - TOMBSTONE_RETENTION_MS) : 0;
+  const staleMissingCutoff = (snapshot.stale && hasSyncedBefore && !forceRestore) ? (nowProvider() - TOMBSTONE_RETENTION_MS) : 0;
+
+  // Restauración forzada (copia de seguridad): lo no borrado del snapshot gana siempre y se re-sella.
+  const shouldApply = (localExists, local, remote) => {
+    if (forceRestore && !remote.deleted) return true;
+    return shouldApplyRemote(localExists, local?.hlc || "", local?.updatedAt || 0, remote.hlc, remote.updatedAt, staleMissingCutoff);
+  };
+  const restamp = (remote, local) => {
+    if (forceRestore && local && !HlcClockEngine.isRemoteNewer(remote.hlc, remote.updatedAt, local.hlc || "", local.updatedAt || 0)) {
+      return { ...remote, hlc: hlcTickFn(), updatedAt: Math.max(remote.updatedAt, nowProvider()) };
+    }
+    return remote;
+  };
 
   stateObj.tags = stateObj.tags || [];
   stateObj.taskTags = stateObj.taskTags || [];
@@ -252,8 +264,9 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
       hlcObserveFn(remote.hlc);
       const idx = map.get(remote.id);
       const local = idx != null ? arr[idx] : null;
-      if (shouldApplyRemote(local != null, local?.hlc || "", local?.updatedAt || 0, remote.hlc, remote.updatedAt, staleMissingCutoff)) {
-        const stored = onApply ? onApply(remote, local) : remote;
+      if (shouldApply(local != null, local, remote)) {
+        const stamped = restamp(remote, local);
+        const stored = onApply ? onApply(stamped, local) : stamped;
         if (idx != null) arr[idx] = stored;
         else { arr.push(stored); map.set(remote.id, arr.length - 1); }
         count++;
@@ -283,9 +296,10 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
     const key = `${remote.taskId}\u0000${remote.tagId}`;
     const idx = ttMap.get(key);
     const local = idx != null ? stateObj.taskTags[idx] : null;
-    if (shouldApplyRemote(local != null, local?.hlc || "", local?.updatedAt || 0, remote.hlc, remote.updatedAt, staleMissingCutoff)) {
-      if (idx != null) stateObj.taskTags[idx] = remote;
-      else { stateObj.taskTags.push(remote); ttMap.set(key, stateObj.taskTags.length - 1); }
+    if (shouldApply(local != null, local, remote)) {
+      const stamped = restamp(remote, local);
+      if (idx != null) stateObj.taskTags[idx] = stamped;
+      else { stateObj.taskTags.push(stamped); ttMap.set(key, stateObj.taskTags.length - 1); }
     }
   }
 
@@ -300,6 +314,7 @@ function purgeConfirmedTombstones(stateObj, lastFullExportAt, cutoffMillis) {
     if (shouldPurge) purged++;
     return !shouldPurge;
   };
+  stateObj.listGroups = (stateObj.listGroups || []).filter(keep);
   stateObj.lists = stateObj.lists.filter(keep);
   stateObj.tasks = stateObj.tasks.filter(keep);
   stateObj.steps = stateObj.steps.filter(keep);
@@ -538,6 +553,7 @@ async function syncWithStore({
   if (needFullSnapshot) {
     await store.write(myFullName, encodeSnapshot({
       deviceId,
+      listGroups: stateObj.listGroups || [],
       lists: stateObj.lists,
       tasks: stateObj.tasks,
       steps: stateObj.steps,
@@ -555,6 +571,7 @@ async function syncWithStore({
     const since = lastFullExportAt - 1;
     await store.write(myIncName, encodeSnapshot({
       deviceId,
+      listGroups: (stateObj.listGroups || []).filter(x => x.updatedAt > since),
       lists: stateObj.lists.filter(x => x.updatedAt > since),
       tasks: stateObj.tasks.filter(x => x.updatedAt > since),
       steps: stateObj.steps.filter(x => x.updatedAt > since),

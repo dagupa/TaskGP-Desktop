@@ -23,22 +23,30 @@ function addTask() {
   inp.value = "";
   renderSuggestions();
   const t = nowMs();
+  const parsed = (typeof parseNaturalLanguageTask === "function") ? parseNaturalLanguageTask(title) : null;
+  const meta = parsed && parsed.hasMetadata ? parsed : null;
   const listId = ["myday", "important", "planned", "all"].includes(currentSource) || currentSource.startsWith("tag_") || currentSource.startsWith("view_")
     ? ensureDefaultList()
     : currentSource;
   const task = {
-    id: uid(), listId, title, note: "",
-    dueDate: currentSource === "planned" ? dateToEpochDay(new Date()) : null,
-    reminderAt: null,
-    important: currentSource === "important",
+    id: uid(), listId, title: meta ? meta.title : title, note: "",
+    dueDate: meta && meta.dueDate != null ? meta.dueDate : (currentSource === "planned" ? dateToEpochDay(new Date()) : null),
+    reminderAt: meta ? meta.reminderAt : null,
+    important: (meta ? meta.important : false) || currentSource === "important",
     priority: 0,
     myDay: currentSource === "myday" ? todayStr() : null,
-    repeatRule: null,
+    repeatRule: meta ? meta.repeatRule : null,
     repeatFromCompletion: false,
     repeatSourceId: null,
     completedAt: null, position: t, updatedAt: t, hlc: hlcTick(), deleted: false
   };
   state.tasks.push(task);
+  if (currentSource.startsWith("tag_")) {
+    const tagId = currentSource.slice(4);
+    if (!Array.isArray(state.taskTags)) state.taskTags = [];
+    state.taskTags.push({ taskId: task.id, tagId, updatedAt: t, hlc: hlcTick(), deleted: false });
+  }
+  if (task.reminderAt && typeof ensureNotificationPermission === "function") ensureNotificationPermission();
   selectedTaskId = task.id;
   saveState();
   renderAll();
@@ -100,6 +108,7 @@ function toggleTaskDone(id, todayEpOverride) {
           updatedAt: t,
           hlc: hlcTick(),
         };
+        delete nextTask.calendarEventId;
         state.tasks.push(nextTask);
         state.steps.filter(s => !s.deleted && s.taskId === task.id).forEach(s => {
           state.steps.push({ ...s, id: uid(), taskId: nextTask.id, done: false, updatedAt: t, hlc: hlcTick() });
@@ -152,6 +161,7 @@ function deleteTaskWithUndo(id) {
   task.deleted = true;
   touchEntity(task, t);
   state.steps.filter(s => s.taskId === id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+  state.attachments.filter(a => a.taskId === id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
   if (selectedTaskId === id) selectedTaskId = null;
   saveState();
   renderAll();
@@ -159,7 +169,8 @@ function deleteTaskWithUndo(id) {
     const newT = nowMs();
     task.deleted = false;
     touchEntity(task, newT);
-    state.steps.filter(s => s.taskId === id && s.updatedAt === t).forEach(s => { s.deleted = false; touchEntity(s, newT); });
+    state.steps.filter(s => s.taskId === id && s.deleted && s.updatedAt === t).forEach(s => { s.deleted = false; touchEntity(s, newT); });
+    state.attachments.filter(a => a.taskId === id && a.deleted && a.updatedAt === t).forEach(a => { a.deleted = false; touchEntity(a, newT); });
     saveState();
     renderAll();
   });
@@ -199,4 +210,105 @@ async function handleAttachFiles(taskId, ev) {
 
 if (typeof module !== "undefined") {
   module.exports = { addTask, toggleTaskDone, deleteTaskWithUndo, addStep, setDueOffset, handleAttachFiles };
+}
+
+// ---- Selección múltiple y acciones en lote (paridad con Android batch*) ----
+function toggleSelectionMode() {
+  selectionMode = !selectionMode;
+  selectedTaskIds.clear();
+  renderTasks();
+}
+function toggleTaskSelection(id) {
+  if (selectedTaskIds.has(id)) selectedTaskIds.delete(id); else selectedTaskIds.add(id);
+  renderTasks();
+}
+function selectAllVisibleTasks() {
+  const ids = visibleTaskIds.filter(id => state.tasks.some(t => t.id === id && !t.deleted && t.completedAt == null));
+  const allSelected = ids.length > 0 && ids.every(id => selectedTaskIds.has(id));
+  if (allSelected) selectedTaskIds.clear(); else ids.forEach(id => selectedTaskIds.add(id));
+  renderTasks();
+}
+function _selectedTaskIdList() {
+  return [...selectedTaskIds].filter(id => state.tasks.some(t => t.id === id && !t.deleted));
+}
+function renderBatchBar() {
+  const bar = document.getElementById("batchBar");
+  if (!bar) return;
+  const addBar = document.getElementById("addBar");
+  const sugg = document.getElementById("suggestBox");
+  const btn = document.getElementById("selectModeBtn");
+  if (btn) btn.textContent = selectionMode ? "✕ Cancelar selección" : "☐ Seleccionar";
+  bar.style.display = selectionMode ? "flex" : "none";
+  if (addBar) addBar.style.display = selectionMode ? "none" : "";
+  if (sugg && selectionMode) sugg.style.display = "none";
+  if (!selectionMode) return;
+  document.getElementById("batchCount").textContent = `${selectedTaskIds.size} seleccionada${selectedTaskIds.size === 1 ? "" : "s"}`;
+  const sel = document.getElementById("batchListSelect");
+  sel.innerHTML = `<option value="">Mover a lista…</option>` + activeLists().map(l => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join("");
+}
+function batchCompleteSelected() {
+  const ids = _selectedTaskIdList().filter(id => state.tasks.find(t => t.id === id).completedAt == null);
+  if (!ids.length) return;
+  ids.forEach(id => toggleTaskDone(id));
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} completada${ids.length === 1 ? "" : "s"}`);
+  selectedTaskIds.clear();
+  renderTasks();
+}
+function batchAddToMyDay() {
+  const ids = _selectedTaskIdList();
+  if (!ids.length) return;
+  const t = nowMs();
+  const day = todayStr();
+  ids.forEach(id => { const task = state.tasks.find(x => x.id === id); task.myDay = day; touchEntity(task, t); });
+  saveState();
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} añadida${ids.length === 1 ? "" : "s"} a Mi día`);
+  renderAll();
+}
+function batchSetPriority(val) {
+  const sel = document.getElementById("batchPrioritySelect");
+  if (sel) sel.value = "";
+  if (val === "" || val == null) return;
+  const ids = _selectedTaskIdList();
+  if (!ids.length) return;
+  const prio = parseInt(val, 10) || 0;
+  const t = nowMs();
+  ids.forEach(id => { const task = state.tasks.find(x => x.id === id); task.priority = prio; touchEntity(task, t); });
+  saveState();
+  renderAll();
+}
+function batchMoveToList(listId) {
+  if (!listId) return;
+  const ids = _selectedTaskIdList();
+  if (!ids.length || !state.lists.some(l => l.id === listId && !l.deleted)) return;
+  const t = nowMs();
+  ids.forEach(id => { const task = state.tasks.find(x => x.id === id); task.listId = listId; touchEntity(task, t); });
+  saveState();
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} movida${ids.length === 1 ? "" : "s"}`);
+  renderAll();
+}
+function batchDeleteSelected() {
+  const ids = _selectedTaskIdList();
+  if (!ids.length) return;
+  const t = nowMs();
+  ids.forEach(id => {
+    const task = state.tasks.find(x => x.id === id);
+    task.deleted = true; touchEntity(task, t);
+    state.steps.filter(s => s.taskId === id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+    state.attachments.filter(a => a.taskId === id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
+    if (selectedTaskId === id) selectedTaskId = null;
+  });
+  selectedTaskIds.clear();
+  saveState();
+  renderAll();
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} eliminada${ids.length === 1 ? "" : "s"}`, () => {
+    const newT = nowMs();
+    ids.forEach(id => {
+      const task = state.tasks.find(x => x.id === id);
+      if (task && task.deleted && task.updatedAt === t) { task.deleted = false; touchEntity(task, newT); }
+      state.steps.filter(s => s.taskId === id && s.deleted && s.updatedAt === t).forEach(s => { s.deleted = false; touchEntity(s, newT); });
+      state.attachments.filter(a => a.taskId === id && a.deleted && a.updatedAt === t).forEach(a => { a.deleted = false; touchEntity(a, newT); });
+    });
+    saveState();
+    renderAll();
+  });
 }

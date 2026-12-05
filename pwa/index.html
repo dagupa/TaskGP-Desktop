@@ -430,7 +430,7 @@
         <button class="btn" onclick="openModal('helpModal')">❓ Ayuda</button>
         <button class="btn" onclick="openModal('aboutModal')">ℹ Acerca</button>
       </div>
-      <input id="importFile" type="file" accept=".json,.csv,.txt" style="display:none" onchange="importAnyFile(event)" />
+      <input id="importFile" type="file" accept=".json,.csv,.txt,.zip" style="display:none" onchange="importAnyFile(event)" />
     </div>
   </aside>
 
@@ -444,10 +444,26 @@
         <option value="important">Importancia</option>
         <option value="alpha">Alfabético</option>
       </select>
+      <button class="btn" id="selectModeBtn" onclick="toggleSelectionMode()" title="Seleccionar varias tareas">☐ Seleccionar</button>
     </div>
     <div class="task-list" id="taskList"></div>
     <div id="suggestBox" style="display:none;border-top:1px solid var(--border);background:var(--surface);max-height:180px;overflow-y:auto;"></div>
-    <div class="add-bar">
+    <div id="batchBar" class="add-bar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;">
+      <span id="batchCount" style="font-size:13px;font-weight:600;"></span>
+      <button class="btn" onclick="selectAllVisibleTasks()">Todas</button>
+      <button class="btn" onclick="batchCompleteSelected()">✓ Completar</button>
+      <button class="btn" onclick="batchAddToMyDay()">☀ Mi día</button>
+      <select id="batchPrioritySelect" onchange="batchSetPriority(this.value)">
+        <option value="">Prioridad…</option>
+        <option value="0">Ninguna</option>
+        <option value="1">Baja</option>
+        <option value="2">Media</option>
+        <option value="3">Alta</option>
+      </select>
+      <select id="batchListSelect" onchange="batchMoveToList(this.value)"></select>
+      <button class="btn danger" onclick="batchDeleteSelected()">🗑 Eliminar</button>
+    </div>
+    <div class="add-bar" id="addBar">
       <input id="newTaskInput" type="text" placeholder="Añadir tarea y pulsar Enter..." />
       <button class="btn" id="voiceTaskBtn" onclick="startVoiceInput('newTaskInput')" title="Dictar tarea por voz">🎤</button>
       <button class="btn primary" onclick="addTask()">+ Añadir</button>
@@ -654,7 +670,10 @@
         <button class="btn" onclick="syncSyncthing(true)">🔄 Sincronización completa (recuperación)</button>
         <div class="btn-row">
           <button class="btn" onclick="exportSnapshotFile()">⬇ Exportar JSON</button>
-          <button class="btn" onclick="document.getElementById('importFile').click()" title="Importar Sync JSON o Microsoft To Do JSON/CSV">⬆ Importar</button>
+          <button class="btn" onclick="document.getElementById('importFile').click()" title="Importar Sync JSON, copia ZIP o Microsoft To Do JSON/CSV">⬆ Importar</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn" onclick="exportBackupZip()" title="Copia completa con adjuntos (compatible con Android)">📦 Copia ZIP</button>
         </div>
         <div class="toggle-row" id="storagePersistRow" style="font-size:12px;color:var(--muted);">
           <span>💾 Almacenamiento persistente</span>
@@ -663,7 +682,21 @@
         <div id="syncLastStatusText" style="font-size:12px;color:var(--muted);white-space:pre-line;"></div>
       </div>
 
+      <button class="btn" onclick="closeModal('settingsModal'); openStatsModal()">📊 Estadísticas</button>
       <button class="btn primary" onclick="closeModal('settingsModal')">Cerrar</button>
+    </div>
+  </div>
+
+  <!-- Modal Estadísticas -->
+  <div class="modal-backdrop" id="statsModal">
+    <div class="modal">
+      <h3>📊 Estadísticas</h3>
+      <div id="statsSummary" style="display:flex;flex-direction:column;gap:4px;font-size:14px;"></div>
+      <span class="field-label">Completadas por semana (últimas 8)</span>
+      <div id="statsWeeks"></div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button class="btn primary" onclick="closeModal('statsModal')">Cerrar</button>
+      </div>
     </div>
   </div>
 
@@ -775,7 +808,101 @@ async function computeSha256Hex(blobOrBuffer) {
   const hashBuf = await crypto.subtle.digest("SHA-256", buf);
   return Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
-if (typeof module !== 'undefined') module.exports = { uid, nowMs, todayStr, dateToEpochDay, epochDayToStr, strToEpochDay, toLocalDatetimeValue, hexToAndroidInt, androidIntToHex, escapeHtml, escapeAttr, computeSha256Hex };
+/**
+ * Parser en español de entrada de tareas en lenguaje natural (paridad con Android NaturalLanguageTaskParser).
+ * Detecta "hoy", "mañana", "pasado mañana", "el lunes".."el domingo", "a las HH[:MM]",
+ * "cada día/semana/mes/año" e "importante".
+ */
+function parseNaturalLanguageTask(raw, today = new Date()) {
+  const original = (raw || "").trim();
+  const empty = { title: "", dueDate: null, reminderAt: null, repeatRule: null, important: false, hasMetadata: false };
+  if (!original) return empty;
+
+  let working = original;
+  let date = null;
+  let time = null;
+  let repeatRule = null;
+  let important = false;
+  const cut = (m) => { working = working.slice(0, m.index) + working.slice(m.index + m[0].length); };
+  const base = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const plusDays = (n) => new Date(base.getFullYear(), base.getMonth(), base.getDate() + n);
+
+  let m = /\bcada\s+(d[ií]a|semana|mes|a[nñ]o)\b/i.exec(working);
+  if (m) {
+    const unit = m[1].toLowerCase();
+    repeatRule = unit.startsWith("d") ? "DAILY" : unit === "semana" ? "WEEKLY" : unit === "mes" ? "MONTHLY" : "YEARLY";
+    cut(m);
+  }
+
+  if ((m = /\bpasado\s+ma[nñ]ana\b/i.exec(working))) { date = plusDays(2); cut(m); }
+  else if ((m = /\bma[nñ]ana\b/i.exec(working))) { date = plusDays(1); cut(m); }
+  else if ((m = /\bhoy\b/i.exec(working))) { date = plusDays(0); cut(m); }
+
+  if (!date) {
+    m = /\bel\s+(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/i.exec(working);
+    if (m) {
+      const map = { lunes: 1, martes: 2, miercoles: 3, "miércoles": 3, jueves: 4, viernes: 5, sabado: 6, "sábado": 6, domingo: 0 };
+      const target = map[m[1].toLowerCase()];
+      if (target != null) {
+        let cand = plusDays(1);
+        while (cand.getDay() !== target) cand = new Date(cand.getFullYear(), cand.getMonth(), cand.getDate() + 1);
+        date = cand;
+        cut(m);
+      }
+    }
+  }
+
+  m = /\ba\s+las\s+(\d{1,2})(?::(\d{2}))?\b/i.exec(working);
+  if (m) {
+    const hour = parseInt(m[1], 10);
+    const minute = m[2] ? parseInt(m[2], 10) : 0;
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      time = { hour, minute };
+      cut(m);
+    }
+  }
+
+  if ((m = /\bimportante\b/i.exec(working))) { important = true; cut(m); }
+
+  const cleaned = working.replace(/\s{2,}/g, " ").replace(/^[\s,;-]+|[\s,;-]+$/g, "");
+  const title = cleaned || original;
+  const effectiveDate = date || (time ? base : null);
+  const reminderAt = time
+    ? new Date((effectiveDate || base).getFullYear(), (effectiveDate || base).getMonth(), (effectiveDate || base).getDate(), time.hour, time.minute, 0, 0).getTime()
+    : null;
+  const dueDate = effectiveDate ? dateToEpochDay(effectiveDate) : null;
+  return {
+    title, dueDate, reminderAt, repeatRule, important,
+    hasMetadata: dueDate != null || reminderAt != null || repeatRule != null || important,
+  };
+}
+/** Estadísticas de completadas (paridad con Android StatsCalculator): racha, total y últimas N semanas (lunes). */
+function computeTaskStats(tasks, today = new Date(), weeks = 8) {
+  const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const mondayOf = (d) => {
+    const dow = (d.getDay() + 6) % 7; // lunes = 0
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow);
+  };
+  const completed = tasks.filter(t => !t.deleted && t.completedAt != null).map(t => new Date(t.completedAt));
+  const daySet = new Set(completed.map(dayKey));
+  const base = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  let streak = 0;
+  let cursor = daySet.has(dayKey(base)) ? base : new Date(base.getFullYear(), base.getMonth(), base.getDate() - 1);
+  while (daySet.has(dayKey(cursor))) {
+    streak++;
+    cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() - 1);
+  }
+  const counts = new Map();
+  completed.forEach(d => { const k = dayKey(mondayOf(d)); counts.set(k, (counts.get(k) || 0) + 1); });
+  const currentMonday = mondayOf(base);
+  const weekly = [];
+  for (let i = 0; i < weeks; i++) {
+    const ws = new Date(currentMonday.getFullYear(), currentMonday.getMonth(), currentMonday.getDate() - 7 * (weeks - 1 - i));
+    weekly.push({ weekStart: ws, count: counts.get(dayKey(ws)) || 0 });
+  }
+  return { weekly, streak, total: completed.length };
+}
+if (typeof module !== 'undefined') module.exports = { uid, nowMs, todayStr, dateToEpochDay, epochDayToStr, strToEpochDay, toLocalDatetimeValue, hexToAndroidInt, androidIntToHex, escapeHtml, escapeAttr, computeSha256Hex, parseNaturalLanguageTask, computeTaskStats };
 
 class HlcClockEngine {
   constructor(deviceId, initialPhysicalMs = 0, initialCounter = 0, wallClock = () => Date.now()) {
@@ -988,8 +1115,13 @@ async function getAttachmentBlob(id) {
 }
 async function deleteAttachmentBlob(id) {
   const db = await openAttDB();
-  const tx = db.transaction("files", "readwrite");
-  tx.objectStore("files").delete(id);
+  return new Promise((res) => {
+    const tx = db.transaction("files", "readwrite");
+    tx.objectStore("files").delete(id);
+    tx.oncomplete = () => res();
+    tx.onerror = () => res();
+    tx.onabort = () => res();
+  });
 }
 
 function createDefaultState() {
@@ -1517,7 +1649,10 @@ let dragListId = null;
 let dragGroupId = null;
 let cameraStream = null;
 let cameraTaskId = null;
-let firedReminders = new Set();
+let firedReminders = new Map(); // taskId -> reminderAt ya notificado
+let selectionMode = false;
+const selectedTaskIds = new Set();
+let visibleTaskIds = [];
 let lastDigestDate = null;
 function activeListGroups() { return (state.listGroups || []).filter(g => !g.deleted).sort((a, b) => a.position - b.position); }
 function activeLists() { return state.lists.filter(l => !l.deleted).sort((a, b) => a.position - b.position); }
@@ -1547,6 +1682,7 @@ function ensureNamedList(name = "Tareas") {
   return l.id;
 }
 
+function tasksForSource(src) { return filterTasksForSource(src, ""); }
 function filterTasksForSource(src, search) {
   const all = activeTasks();
   const q = search.trim().toLowerCase();
@@ -1576,7 +1712,7 @@ function filterTasksForSource(src, search) {
       const df = view.dueFilter || "ALL";
       if (df === "TODAY") return t.dueDate === tEpoch;
       if (df === "OVERDUE") return t.dueDate != null && t.dueDate < tEpoch && t.completedAt == null;
-      if (df === "UPCOMING") return t.dueDate != null && t.dueDate > tEpoch;
+      if (df === "UPCOMING") return t.dueDate != null && t.dueDate >= tEpoch;
       if (df === "NONE") return t.dueDate == null;
       return true;
     });
@@ -1739,22 +1875,30 @@ function addTask() {
   inp.value = "";
   renderSuggestions();
   const t = nowMs();
+  const parsed = (typeof parseNaturalLanguageTask === "function") ? parseNaturalLanguageTask(title) : null;
+  const meta = parsed && parsed.hasMetadata ? parsed : null;
   const listId = ["myday", "important", "planned", "all"].includes(currentSource) || currentSource.startsWith("tag_") || currentSource.startsWith("view_")
     ? ensureDefaultList()
     : currentSource;
   const task = {
-    id: uid(), listId, title, note: "",
-    dueDate: currentSource === "planned" ? dateToEpochDay(new Date()) : null,
-    reminderAt: null,
-    important: currentSource === "important",
+    id: uid(), listId, title: meta ? meta.title : title, note: "",
+    dueDate: meta && meta.dueDate != null ? meta.dueDate : (currentSource === "planned" ? dateToEpochDay(new Date()) : null),
+    reminderAt: meta ? meta.reminderAt : null,
+    important: (meta ? meta.important : false) || currentSource === "important",
     priority: 0,
     myDay: currentSource === "myday" ? todayStr() : null,
-    repeatRule: null,
+    repeatRule: meta ? meta.repeatRule : null,
     repeatFromCompletion: false,
     repeatSourceId: null,
     completedAt: null, position: t, updatedAt: t, hlc: hlcTick(), deleted: false
   };
   state.tasks.push(task);
+  if (currentSource.startsWith("tag_")) {
+    const tagId = currentSource.slice(4);
+    if (!Array.isArray(state.taskTags)) state.taskTags = [];
+    state.taskTags.push({ taskId: task.id, tagId, updatedAt: t, hlc: hlcTick(), deleted: false });
+  }
+  if (task.reminderAt && typeof ensureNotificationPermission === "function") ensureNotificationPermission();
   selectedTaskId = task.id;
   saveState();
   renderAll();
@@ -1816,6 +1960,7 @@ function toggleTaskDone(id, todayEpOverride) {
           updatedAt: t,
           hlc: hlcTick(),
         };
+        delete nextTask.calendarEventId;
         state.tasks.push(nextTask);
         state.steps.filter(s => !s.deleted && s.taskId === task.id).forEach(s => {
           state.steps.push({ ...s, id: uid(), taskId: nextTask.id, done: false, updatedAt: t, hlc: hlcTick() });
@@ -1868,6 +2013,7 @@ function deleteTaskWithUndo(id) {
   task.deleted = true;
   touchEntity(task, t);
   state.steps.filter(s => s.taskId === id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+  state.attachments.filter(a => a.taskId === id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
   if (selectedTaskId === id) selectedTaskId = null;
   saveState();
   renderAll();
@@ -1875,7 +2021,8 @@ function deleteTaskWithUndo(id) {
     const newT = nowMs();
     task.deleted = false;
     touchEntity(task, newT);
-    state.steps.filter(s => s.taskId === id && s.updatedAt === t).forEach(s => { s.deleted = false; touchEntity(s, newT); });
+    state.steps.filter(s => s.taskId === id && s.deleted && s.updatedAt === t).forEach(s => { s.deleted = false; touchEntity(s, newT); });
+    state.attachments.filter(a => a.taskId === id && a.deleted && a.updatedAt === t).forEach(a => { a.deleted = false; touchEntity(a, newT); });
     saveState();
     renderAll();
   });
@@ -1915,6 +2062,107 @@ async function handleAttachFiles(taskId, ev) {
 
 if (typeof module !== "undefined") {
   module.exports = { addTask, toggleTaskDone, deleteTaskWithUndo, addStep, setDueOffset, handleAttachFiles };
+}
+
+// ---- Selección múltiple y acciones en lote (paridad con Android batch*) ----
+function toggleSelectionMode() {
+  selectionMode = !selectionMode;
+  selectedTaskIds.clear();
+  renderTasks();
+}
+function toggleTaskSelection(id) {
+  if (selectedTaskIds.has(id)) selectedTaskIds.delete(id); else selectedTaskIds.add(id);
+  renderTasks();
+}
+function selectAllVisibleTasks() {
+  const ids = visibleTaskIds.filter(id => state.tasks.some(t => t.id === id && !t.deleted && t.completedAt == null));
+  const allSelected = ids.length > 0 && ids.every(id => selectedTaskIds.has(id));
+  if (allSelected) selectedTaskIds.clear(); else ids.forEach(id => selectedTaskIds.add(id));
+  renderTasks();
+}
+function _selectedTaskIdList() {
+  return [...selectedTaskIds].filter(id => state.tasks.some(t => t.id === id && !t.deleted));
+}
+function renderBatchBar() {
+  const bar = document.getElementById("batchBar");
+  if (!bar) return;
+  const addBar = document.getElementById("addBar");
+  const sugg = document.getElementById("suggestBox");
+  const btn = document.getElementById("selectModeBtn");
+  if (btn) btn.textContent = selectionMode ? "✕ Cancelar selección" : "☐ Seleccionar";
+  bar.style.display = selectionMode ? "flex" : "none";
+  if (addBar) addBar.style.display = selectionMode ? "none" : "";
+  if (sugg && selectionMode) sugg.style.display = "none";
+  if (!selectionMode) return;
+  document.getElementById("batchCount").textContent = `${selectedTaskIds.size} seleccionada${selectedTaskIds.size === 1 ? "" : "s"}`;
+  const sel = document.getElementById("batchListSelect");
+  sel.innerHTML = `<option value="">Mover a lista…</option>` + activeLists().map(l => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join("");
+}
+function batchCompleteSelected() {
+  const ids = _selectedTaskIdList().filter(id => state.tasks.find(t => t.id === id).completedAt == null);
+  if (!ids.length) return;
+  ids.forEach(id => toggleTaskDone(id));
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} completada${ids.length === 1 ? "" : "s"}`);
+  selectedTaskIds.clear();
+  renderTasks();
+}
+function batchAddToMyDay() {
+  const ids = _selectedTaskIdList();
+  if (!ids.length) return;
+  const t = nowMs();
+  const day = todayStr();
+  ids.forEach(id => { const task = state.tasks.find(x => x.id === id); task.myDay = day; touchEntity(task, t); });
+  saveState();
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} añadida${ids.length === 1 ? "" : "s"} a Mi día`);
+  renderAll();
+}
+function batchSetPriority(val) {
+  const sel = document.getElementById("batchPrioritySelect");
+  if (sel) sel.value = "";
+  if (val === "" || val == null) return;
+  const ids = _selectedTaskIdList();
+  if (!ids.length) return;
+  const prio = parseInt(val, 10) || 0;
+  const t = nowMs();
+  ids.forEach(id => { const task = state.tasks.find(x => x.id === id); task.priority = prio; touchEntity(task, t); });
+  saveState();
+  renderAll();
+}
+function batchMoveToList(listId) {
+  if (!listId) return;
+  const ids = _selectedTaskIdList();
+  if (!ids.length || !state.lists.some(l => l.id === listId && !l.deleted)) return;
+  const t = nowMs();
+  ids.forEach(id => { const task = state.tasks.find(x => x.id === id); task.listId = listId; touchEntity(task, t); });
+  saveState();
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} movida${ids.length === 1 ? "" : "s"}`);
+  renderAll();
+}
+function batchDeleteSelected() {
+  const ids = _selectedTaskIdList();
+  if (!ids.length) return;
+  const t = nowMs();
+  ids.forEach(id => {
+    const task = state.tasks.find(x => x.id === id);
+    task.deleted = true; touchEntity(task, t);
+    state.steps.filter(s => s.taskId === id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+    state.attachments.filter(a => a.taskId === id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
+    if (selectedTaskId === id) selectedTaskId = null;
+  });
+  selectedTaskIds.clear();
+  saveState();
+  renderAll();
+  showToast(`${ids.length} tarea${ids.length === 1 ? "" : "s"} eliminada${ids.length === 1 ? "" : "s"}`, () => {
+    const newT = nowMs();
+    ids.forEach(id => {
+      const task = state.tasks.find(x => x.id === id);
+      if (task && task.deleted && task.updatedAt === t) { task.deleted = false; touchEntity(task, newT); }
+      state.steps.filter(s => s.taskId === id && s.deleted && s.updatedAt === t).forEach(s => { s.deleted = false; touchEntity(s, newT); });
+      state.attachments.filter(a => a.taskId === id && a.deleted && a.updatedAt === t).forEach(a => { a.deleted = false; touchEntity(a, newT); });
+    });
+    saveState();
+    renderAll();
+  });
 }
 
 async function ensureNotificationPermission() {
@@ -2118,6 +2366,8 @@ function renderTasks() {
   }
 
   let items = filterTasksForSource(currentSource, search);
+  visibleTaskIds = items.map(t => t.id);
+  for (const id of [...selectedTaskIds]) if (!visibleTaskIds.includes(id)) selectedTaskIds.delete(id);
   let pending = items.filter(t => t.completedAt == null);
   let completed = items.filter(t => t.completedAt != null);
 
@@ -2136,8 +2386,8 @@ function renderTasks() {
   const makeCard = (task) => {
     const done = task.completedAt != null;
     const card = document.createElement("div");
-    card.className = "task-card" + (done ? " done" : "") + (task.id === selectedTaskId ? " selected" : "");
-    if (!done && sort === "manual" && currentSource !== "planned") {
+    card.className = "task-card" + (done ? " done" : "") + (task.id === selectedTaskId && !selectionMode ? " selected" : "") + (selectionMode && selectedTaskIds.has(task.id) ? " selected" : "");
+    if (!selectionMode && !done && sort === "manual" && currentSource !== "planned") {
       card.draggable = true;
       card.ondragstart = () => { dragTaskId = task.id; };
       card.ondragover = (e) => e.preventDefault();
@@ -2186,7 +2436,7 @@ function renderTasks() {
     if (atts.length > 0) metaParts.push(`<span>📎${atts.length}</span>`);
 
     card.innerHTML = `
-      <div class="chk">${done ? "✓" : ""}</div>
+      <div class="chk">${selectionMode ? (selectedTaskIds.has(task.id) ? "☑" : "☐") : (done ? "✓" : "")}</div>
       <div class="info">
         <div class="title">${escapeHtml(task.title)}</div>
         ${metaParts.length ? `<div class="meta">${metaParts.join("")}</div>` : ""}
@@ -2194,11 +2444,11 @@ function renderTasks() {
       <button class="icon-btn ${task.important ? "starred" : ""}" title="Importante">${task.important ? "★" : "☆"}</button>
       <button class="icon-btn" title="Eliminar">🗑</button>
     `;
-    card.querySelector(".chk").onclick = (e) => { e.stopPropagation(); toggleTaskDone(task.id); };
+    card.querySelector(".chk").onclick = (e) => { e.stopPropagation(); if (selectionMode) toggleTaskSelection(task.id); else toggleTaskDone(task.id); };
     const btns = card.querySelectorAll(".icon-btn");
     btns[0].onclick = (e) => { e.stopPropagation(); task.important = !task.important; touchEntity(task); saveState(); renderAll(); };
     btns[1].onclick = (e) => { e.stopPropagation(); deleteTaskWithUndo(task.id); };
-    card.onclick = () => { selectedTaskId = task.id; renderAll(); };
+    card.onclick = () => { if (selectionMode) { toggleTaskSelection(task.id); return; } selectedTaskId = task.id; renderAll(); };
     return card;
   };
 
@@ -2245,6 +2495,7 @@ function renderTasks() {
     container.appendChild(hdr);
     if (showCompleted) completed.forEach(t => container.appendChild(makeCard(t)));
   }
+  renderBatchBar();
 }
 
 function renderSuggestions() {
@@ -2273,13 +2524,10 @@ function renderSuggestions() {
     cb.style.cssText = "width:18px;height:18px;cursor:pointer;";
     cb.onclick = (e) => {
       e.stopPropagation();
-      if (isDone) playClick(); else playDing();
-      t.completedAt = isDone ? null : nowMs();
-      touchEntity(t);
       document.getElementById("newTaskInput").value = "";
       renderSuggestions();
-      saveState();
-      renderAll();
+      if (isDone) playClick();
+      toggleTaskDone(t.id);
       if (isDone) showToast(`«${t.title}» marcada como pendiente`);
     };
     row.onclick = () => {
@@ -2803,10 +3051,22 @@ function shouldApplyRemote(localExists, localHlc, localUpdatedAt, remoteHlc, rem
   return HlcClockEngine.isRemoteNewer(remoteHlc, remoteUpdatedAt, localHlc, localUpdatedAt);
 }
 
-function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.now(), lastFullExportAt = 0, hlcObserveFn = () => {} } = {}) {
+function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.now(), lastFullExportAt = 0, hlcObserveFn = () => {}, hlcTickFn = () => "", forceRestore = false } = {}) {
   const snapshot = decodeSnapshot(jsonText);
   const hasSyncedBefore = lastFullExportAt > 0;
-  const staleMissingCutoff = (snapshot.stale && hasSyncedBefore) ? (nowProvider() - TOMBSTONE_RETENTION_MS) : 0;
+  const staleMissingCutoff = (snapshot.stale && hasSyncedBefore && !forceRestore) ? (nowProvider() - TOMBSTONE_RETENTION_MS) : 0;
+
+  // Restauración forzada (copia de seguridad): lo no borrado del snapshot gana siempre y se re-sella.
+  const shouldApply = (localExists, local, remote) => {
+    if (forceRestore && !remote.deleted) return true;
+    return shouldApplyRemote(localExists, local?.hlc || "", local?.updatedAt || 0, remote.hlc, remote.updatedAt, staleMissingCutoff);
+  };
+  const restamp = (remote, local) => {
+    if (forceRestore && local && !HlcClockEngine.isRemoteNewer(remote.hlc, remote.updatedAt, local.hlc || "", local.updatedAt || 0)) {
+      return { ...remote, hlc: hlcTickFn(), updatedAt: Math.max(remote.updatedAt, nowProvider()) };
+    }
+    return remote;
+  };
 
   stateObj.tags = stateObj.tags || [];
   stateObj.taskTags = stateObj.taskTags || [];
@@ -2822,8 +3082,9 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
       hlcObserveFn(remote.hlc);
       const idx = map.get(remote.id);
       const local = idx != null ? arr[idx] : null;
-      if (shouldApplyRemote(local != null, local?.hlc || "", local?.updatedAt || 0, remote.hlc, remote.updatedAt, staleMissingCutoff)) {
-        const stored = onApply ? onApply(remote, local) : remote;
+      if (shouldApply(local != null, local, remote)) {
+        const stamped = restamp(remote, local);
+        const stored = onApply ? onApply(stamped, local) : stamped;
         if (idx != null) arr[idx] = stored;
         else { arr.push(stored); map.set(remote.id, arr.length - 1); }
         count++;
@@ -2853,9 +3114,10 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
     const key = `${remote.taskId}\u0000${remote.tagId}`;
     const idx = ttMap.get(key);
     const local = idx != null ? stateObj.taskTags[idx] : null;
-    if (shouldApplyRemote(local != null, local?.hlc || "", local?.updatedAt || 0, remote.hlc, remote.updatedAt, staleMissingCutoff)) {
-      if (idx != null) stateObj.taskTags[idx] = remote;
-      else { stateObj.taskTags.push(remote); ttMap.set(key, stateObj.taskTags.length - 1); }
+    if (shouldApply(local != null, local, remote)) {
+      const stamped = restamp(remote, local);
+      if (idx != null) stateObj.taskTags[idx] = stamped;
+      else { stateObj.taskTags.push(stamped); ttMap.set(key, stateObj.taskTags.length - 1); }
     }
   }
 
@@ -2870,6 +3132,7 @@ function purgeConfirmedTombstones(stateObj, lastFullExportAt, cutoffMillis) {
     if (shouldPurge) purged++;
     return !shouldPurge;
   };
+  stateObj.listGroups = (stateObj.listGroups || []).filter(keep);
   stateObj.lists = stateObj.lists.filter(keep);
   stateObj.tasks = stateObj.tasks.filter(keep);
   stateObj.steps = stateObj.steps.filter(keep);
@@ -3108,6 +3371,7 @@ async function syncWithStore({
   if (needFullSnapshot) {
     await store.write(myFullName, encodeSnapshot({
       deviceId,
+      listGroups: stateObj.listGroups || [],
       lists: stateObj.lists,
       tasks: stateObj.tasks,
       steps: stateObj.steps,
@@ -3125,6 +3389,7 @@ async function syncWithStore({
     const since = lastFullExportAt - 1;
     await store.write(myIncName, encodeSnapshot({
       deviceId,
+      listGroups: (stateObj.listGroups || []).filter(x => x.updatedAt > since),
       lists: stateObj.lists.filter(x => x.updatedAt > since),
       tasks: stateObj.tasks.filter(x => x.updatedAt > since),
       steps: stateObj.steps.filter(x => x.updatedAt > since),
@@ -3242,18 +3507,54 @@ async function syncAttachmentFilesWithFolder(dirHandle, stateObj) {
     }
   }
 
+  let localIds = null;
+  if (typeof openAttDB === "function") {
+    try {
+      const db = await openAttDB();
+      localIds = await new Promise((res) => {
+        const tx = db.transaction("files", "readonly");
+        const req = tx.objectStore("files").getAllKeys();
+        req.onsuccess = () => res(new Set(req.result || []));
+        req.onerror = () => res(null);
+      });
+    } catch {}
+  }
+
   for (const att of stateObj.attachments) {
     if (att.deleted || !att.hash) continue;
+    const hasRemote = remoteByHash.has(att.hash);
+    if (localIds) {
+      const hasLocal = localIds.has(att.id);
+      if (hasLocal && hasRemote) continue;
+      if (hasLocal && !hasRemote) {
+        const localBlob = await getAttachmentBlob(att.id);
+        if (localBlob) {
+          const fh = await attDir.getFileHandle(att.hash, { create: true });
+          const writable = await fh.createWritable();
+          await writable.write(localBlob);
+          await writable.close();
+          remoteByHash.set(att.hash, fh);
+        }
+        continue;
+      }
+      if (!hasLocal && hasRemote) {
+        const file = await remoteByHash.get(att.hash).getFile();
+        await putAttachmentBlob(att.id, file);
+        localIds.add(att.id);
+      }
+      continue;
+    }
+
     const localBlob = await getAttachmentBlob(att.id);
     if (localBlob) {
-      if (!remoteByHash.has(att.hash)) {
+      if (!hasRemote) {
         const fh = await attDir.getFileHandle(att.hash, { create: true });
         const writable = await fh.createWritable();
         await writable.write(localBlob);
         await writable.close();
         remoteByHash.set(att.hash, fh);
       }
-    } else if (remoteByHash.has(att.hash)) {
+    } else if (hasRemote) {
       const file = await remoteByHash.get(att.hash).getFile();
       await putAttachmentBlob(att.id, file);
     }
@@ -3279,6 +3580,7 @@ async function deleteUnreferencedRemoteAttachmentFiles(dirHandle, stateObj, cand
 }
 
 let _autoSyncTimer = null;
+let _syncInFlight = null;
 
 function buildSnapshotJson() {
   return encodeSnapshot({
@@ -3335,55 +3637,62 @@ async function _resolveSyncDirHandle(requestIfPrompt = true) {
 }
 
 async function syncSyncthing(fullRecovery = false, { silentIfNoFolder = false } = {}) {
-  const handle = await _resolveSyncDirHandle(!silentIfNoFolder);
-  if (!handle) {
-    if (silentIfNoFolder) return null;
-    return pickSyncFolder();
-  }
-  state.syncMeta = state.syncMeta || {
-    lastExportedAt: 0, lastFullExportAt: 0, lastSyncAt: {},
-    pendingGhostPrune: false, pendingGhostPruneSince: 0, pendingGhostPruneFirstEmptyAt: 0,
-    autoIntervalMs: 0, lastStatus: null,
-  };
-  try {
-    const store = createBrowserSyncFolderStore(handle);
-    const res = await syncWithStore({
-      stateObj: state,
-      store,
-      syncMeta: state.syncMeta,
-      fullRecovery,
-      nowProvider: nowMs,
-      hlcTickFn: hlcTick,
-      hlcObserveFn: hlcObserve,
-      onAfterMerge: () => syncAttachmentFilesWithFolder(handle, state),
-    });
-    await deleteUnreferencedRemoteAttachmentFiles(handle, state, res.deletedAttachmentCandidates);
-    // Permitir que recordatorios reprogramados o reabiertos tras sync vuelvan a evaluarse
-    const now = nowMs();
-    for (const tid of Array.from(firedReminders)) {
-      const tk = state.tasks.find(x => x.id === tid && !x.deleted);
-      if (!tk || tk.completedAt != null || (tk.reminderAt && tk.reminderAt > now)) {
-        firedReminders.delete(tid);
-      }
+  if (_syncInFlight) return _syncInFlight;
+  const run = (async () => {
+    const handle = await _resolveSyncDirHandle(!silentIfNoFolder);
+    if (!handle) {
+      if (silentIfNoFolder) return null;
+      return pickSyncFolder();
     }
-    saveState();
-    renderAll();
-    if (!silentIfNoFolder) {
-      const msg = `Sync: ${res.mergedLists} listas, ${res.mergedTasks} tareas, ${res.mergedSteps} pasos` +
-        (res.prunedStaleGhosts > 0 ? ` (${res.prunedStaleGhosts} antiguos descartados)` : "");
-      showToast(msg);
-    }
-    return res;
-  } catch (err) {
-    state.syncMeta.lastStatus = {
-      timestamp: nowMs(),
-      mergedLists: 0, mergedTasks: 0, mergedSteps: 0, mergedAttachments: 0,
-      purgedTombstones: 0, prunedStaleGhosts: 0, failedRemoteFiles: 0,
-      warning: null, error: err?.message || String(err),
+    state.syncMeta = state.syncMeta || {
+      lastExportedAt: 0, lastFullExportAt: 0, lastSyncAt: {},
+      pendingGhostPrune: false, pendingGhostPruneSince: 0, pendingGhostPruneFirstEmptyAt: 0,
+      autoIntervalMs: 0, lastStatus: null,
     };
-    saveState();
-    if (!silentIfNoFolder) showToast(`Error de sync: ${state.syncMeta.lastStatus.error}`);
-    return null;
+    try {
+      const store = createBrowserSyncFolderStore(handle);
+      const res = await syncWithStore({
+        stateObj: state,
+        store,
+        syncMeta: state.syncMeta,
+        fullRecovery,
+        nowProvider: nowMs,
+        hlcTickFn: hlcTick,
+        hlcObserveFn: hlcObserve,
+        onAfterMerge: () => syncAttachmentFilesWithFolder(handle, state),
+      });
+      await deleteUnreferencedRemoteAttachmentFiles(handle, state, res.deletedAttachmentCandidates);
+      // Adjuntos eliminados remotamente: liberar el blob local (como Android borra el fichero local).
+      for (const cand of (res.deletedAttachmentCandidates || [])) {
+        if (cand && cand.id) await deleteAttachmentBlob(cand.id);
+      }
+      if (typeof flushState === "function") await flushState();
+      else saveState();
+      renderAll();
+      if (!silentIfNoFolder) {
+        const msg = `Sync: ${res.mergedLists} listas, ${res.mergedTasks} tareas, ${res.mergedSteps} pasos` +
+          (res.prunedStaleGhosts > 0 ? ` (${res.prunedStaleGhosts} antiguos descartados)` : "");
+        showToast(msg);
+      }
+      return res;
+    } catch (err) {
+      state.syncMeta.lastStatus = {
+        timestamp: nowMs(),
+        mergedLists: 0, mergedTasks: 0, mergedSteps: 0, mergedAttachments: 0,
+        purgedTombstones: 0, prunedStaleGhosts: 0, failedRemoteFiles: 0,
+        warning: null, error: err?.message || String(err),
+      };
+      if (typeof flushState === "function") await flushState();
+      else saveState();
+      if (!silentIfNoFolder) showToast(`Error de sync: ${state.syncMeta.lastStatus.error}`);
+      return null;
+    }
+  })();
+  _syncInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (_syncInFlight === run) _syncInFlight = null;
   }
 }
 
@@ -3449,25 +3758,26 @@ function importMicrosoftTodo(raw) {
     });
     return [la, ta, 0];
   } else {
-    const lines = trimmed.split(/\r?\n/).filter(Boolean);
-    if (lines.length < 2) return [0, 0, 0];
-    const headers = lines[0].split(",").map(h => h.trim().toLowerCase());
+    const rows = parseCsvRows(trimmed).filter(r => r.some(c => c.trim() !== ""));
+    if (rows.length < 2) return [0, 0, 0];
+    const headers = rows[0].map(h => h.trim().toLowerCase());
     const col = (...names) => headers.findIndex(h => names.some(n => h.includes(n)));
     const tIdx = col("title", "subject", "tarea", "nombre");
     if (tIdx < 0) return [0, 0, 0];
     const lIdx = col("list", "lista"), nIdx = col("note", "body", "nota"), iIdx = col("important", "importance"), dIdx = col("due", "fecha"), sIdx = col("status", "completed");
     const byList = {};
-    lines.slice(1).forEach(line => {
-      const cols = line.split(",");
-      const title = (cols[tIdx] || "").replace(/^"|"$/g, "").trim();
+    rows.slice(1).forEach(cols => {
+      const cell = (i) => (i >= 0 ? (cols[i] || "").trim() : "");
+      const title = cell(tIdx);
       if (!title) return;
-      const lName = (cols[lIdx] || "Importadas").replace(/^"|"$/g, "").trim() || "Importadas";
+      const lName = cell(lIdx) || "Importadas";
       byList[lName] = byList[lName] || [];
+      const dueRaw = cell(dIdx);
       byList[lName].push({
-        title, note: (cols[nIdx] || "").trim(),
-        important: ["high", "true", "1"].includes((cols[iIdx] || "").trim().toLowerCase()),
-        completed: ["completed", "true", "1"].includes((cols[sIdx] || "").trim().toLowerCase()),
-        dueDate: cols[dIdx] ? strToEpochDay(cols[dIdx].trim().slice(0, 10)) : null
+        title, note: cell(nIdx),
+        important: ["high", "true", "1"].includes(cell(iIdx).toLowerCase()),
+        completed: ["completed", "true", "1"].includes(cell(sIdx).toLowerCase()),
+        dueDate: /^\d{4}-\d{2}-\d{2}/.test(dueRaw) ? strToEpochDay(dueRaw.slice(0, 10)) : null
       });
     });
     Object.entries(byList).forEach(([name, items], li) => {
@@ -3482,16 +3792,176 @@ function importMicrosoftTodo(raw) {
     return [la, ta, 0];
   }
 }
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [], cur = "", inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cur += '"'; i++; } else inQ = false;
+      } else cur += ch;
+    } else if (ch === '"') inQ = true;
+    else if (ch === ",") { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur); cur = "";
+      rows.push(row); row = [];
+    } else cur += ch;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
 function importAnyFile(ev) {
   const f = ev.target.files[0];
   if (!f) return;
+  if (/\.zip$/i.test(f.name)) {
+    importBackupZip(f).finally(() => { ev.target.value = ""; });
+    return;
+  }
   const r = new FileReader();
   r.onload = () => {
-    const [la, ta, sa] = importMicrosoftTodo(r.result);
-    saveState(); renderAll();
-    showToast(`Importado: ${la} listas, ${ta} tareas, ${sa} pasos`);
+    try {
+      const [la, ta, sa] = importMicrosoftTodo(r.result);
+      saveState(); renderAll();
+      showToast(`Importado: ${la} listas, ${ta} tareas, ${sa} pasos`);
+    } catch (err) {
+      showToast(`No se pudo importar el archivo: ${err?.message || err}`);
+    }
+    ev.target.value = "";
   };
+  r.onerror = () => { showToast("No se pudo leer el archivo"); ev.target.value = ""; };
   r.readAsText(f);
+}
+
+// ---- Copia de seguridad ZIP (compatible con Android BackupManager: snapshot.json + attachments/<hash>) ----
+const _crcTable = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = _crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function buildZip(entries) {
+  const enc = new TextEncoder();
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const dosDate = (((now.getFullYear() - 1980) & 0x7F) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = enc.encode(e.name);
+    const crc = crc32(e.data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
+    lh.setUint16(8, 0, true); lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true);
+    lh.setUint32(14, crc, true); lh.setUint32(18, e.data.length, true); lh.setUint32(22, e.data.length, true);
+    lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(lh.buffer, name, e.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true); ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true);
+    ch.setUint32(16, crc, true); ch.setUint32(20, e.data.length, true); ch.setUint32(24, e.data.length, true);
+    ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+    central.push(ch.buffer, name);
+    offset += 30 + name.length + e.data.length;
+  }
+  const cdSize = central.reduce((s, p) => s + (p.byteLength ?? p.length), 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end.buffer], { type: "application/zip" });
+}
+async function _inflateRaw(bytes) {
+  if (typeof DecompressionStream === "undefined") throw new Error("Tu navegador no soporta descomprimir ZIP");
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function readZip(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const dv = new DataView(buffer);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("El archivo no es un ZIP válido");
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder();
+  const out = new Map();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("ZIP corrupto");
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true);
+    const extraLen = dv.getUint16(p + 30, true);
+    const commentLen = dv.getUint16(p + 32, true);
+    const lho = dv.getUint32(p + 42, true);
+    const name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
+    p += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    const dataStart = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    const raw = bytes.subarray(dataStart, dataStart + csize);
+    out.set(name, method === 0 ? raw : method === 8 ? await _inflateRaw(raw) : null);
+  }
+  return out;
+}
+async function exportBackupZip() {
+  try {
+    const enc = new TextEncoder();
+    const entries = [{ name: "snapshot.json", data: enc.encode(buildSnapshotJson()) }];
+    const seen = new Set();
+    for (const att of state.attachments) {
+      if (att.deleted || !att.hash || seen.has(att.hash)) continue;
+      const blob = await getAttachmentBlob(att.id);
+      if (!blob) continue;
+      seen.add(att.hash);
+      entries.push({ name: `attachments/${att.hash}`, data: new Uint8Array(await blob.arrayBuffer()) });
+    }
+    const zip = buildZip(entries);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(zip);
+    a.download = `taskgp-backup-${todayStr()}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    showToast(`Copia creada: ${state.lists.filter(l => !l.deleted).length} listas, ${state.tasks.filter(t => !t.deleted).length} tareas, ${seen.size} adjuntos`);
+  } catch (err) {
+    showToast(`No se pudo crear la copia: ${err?.message || err}`);
+  }
+}
+async function importBackupZip(file) {
+  try {
+    const entries = await readZip(await file.arrayBuffer());
+    const snapEntry = [...entries.keys()].find(k => k === "snapshot.json" || k.endsWith("/snapshot.json"));
+    if (!snapEntry || !entries.get(snapEntry)) throw new Error("El .zip no contiene snapshot.json");
+    const json = new TextDecoder().decode(entries.get(snapEntry));
+    const res = mergeSnapshotIntoState(state, json, {
+      nowProvider: nowMs,
+      lastFullExportAt: state.syncMeta?.lastFullExportAt || 0,
+      hlcObserveFn: hlcObserve,
+      hlcTickFn: hlcTick,
+      forceRestore: true,
+    });
+    for (const att of state.attachments) {
+      if (att.deleted || !att.hash) continue;
+      const data = entries.get(`attachments/${att.hash}`) || [...entries.entries()].find(([k]) => k.endsWith(`/attachments/${att.hash}`))?.[1];
+      if (!data) continue;
+      if (!(await getAttachmentBlob(att.id))) await putAttachmentBlob(att.id, new Blob([data], { type: att.mimeType || "application/octet-stream" }));
+    }
+    saveState(); renderAll();
+    showToast(`Copia restaurada: ${res.mergedLists} listas, ${res.mergedTasks} tareas, ${res.mergedSteps} pasos`);
+  } catch (err) {
+    showToast(`No se pudo restaurar la copia: ${err?.message || err}`);
+  }
 }
 
 function applyTheme() {
@@ -3662,6 +4132,24 @@ async function toggleDigest(val) {
 }
 function changeDigestTime(val) { state.digestTime = val || "09:00"; saveState(); }
 
+function openStatsModal() {
+  const stats = computeTaskStats(state.tasks);
+  const max = Math.max(1, ...stats.weekly.map(w => w.count));
+  document.getElementById("statsSummary").innerHTML =
+    `<div><strong>${stats.total}</strong> tareas completadas en total</div>` +
+    `<div>🔥 Racha actual: <strong>${stats.streak}</strong> ${stats.streak === 1 ? "día" : "días"}</div>`;
+  document.getElementById("statsWeeks").innerHTML = stats.weekly.map(w => {
+    const label = w.weekStart.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+    const pct = Math.round((w.count / max) * 100);
+    return `<div style="display:flex;align-items:center;gap:8px;font-size:12px;margin:3px 0;">` +
+      `<span style="width:56px;color:var(--muted);">${escapeHtml(label)}</span>` +
+      `<div style="flex:1;background:var(--border);border-radius:4px;height:12px;overflow:hidden;">` +
+      `<div style="width:${pct}%;height:100%;background:var(--primary);"></div></div>` +
+      `<span style="width:24px;text-align:right;">${w.count}</span></div>`;
+  }).join("");
+  openModal("statsModal");
+}
+
 function openListModal(lst = null) {
   editingListId = lst ? lst.id : null;
   document.getElementById("listModalTitle").textContent = lst ? "Editar lista" : "Nueva lista";
@@ -3730,6 +4218,8 @@ function deleteEditingList() {
   state.tasks.filter(tk => tk.listId === editingListId && !tk.deleted).forEach(tk => {
     tk.deleted = true; touchEntity(tk, t);
     state.steps.filter(s => s.taskId === tk.id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+    state.attachments.filter(a => a.taskId === tk.id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
+    if (typeof firedReminders !== "undefined") firedReminders.delete(tk.id);
   });
   if (currentSource === editingListId) currentSource = "myday";
   selectedTaskId = null;
@@ -4041,11 +4531,13 @@ function startVoiceNote(taskId) {
 }
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
-// Background loop for browser notifications (reminders + daily digest)
-setInterval(() => {
+const REMINDER_MISSED_WINDOW_MS = 24 * 60 * 60 * 1000;
+function checkReminders() {
   const now = nowMs();
-  activeTasks().filter(t => t.completedAt == null && t.reminderAt && t.reminderAt <= now && !firedReminders.has(t.id)).forEach(t => {
-    firedReminders.add(t.id);
+  activeTasks().filter(t => t.completedAt == null && t.reminderAt && t.reminderAt <= now && firedReminders.get(t.id) !== t.reminderAt).forEach(t => {
+    firedReminders.set(t.id, t.reminderAt);
+    // Recordatorios muy antiguos (app cerrada durante días) se descartan sin avisar.
+    if (now - t.reminderAt > REMINDER_MISSED_WINDOW_MS) return;
     playDing();
     if ("Notification" in window && Notification.permission === "granted") {
       new Notification("TaskGP — Recordatorio", { body: t.title });
@@ -4053,6 +4545,11 @@ setInterval(() => {
       showToast(`🔔 Recordatorio: ${t.title}`);
     }
   });
+}
+// Background loop for browser notifications (reminders + daily digest)
+setInterval(() => {
+  checkReminders();
+  const now = nowMs();
   if (state.digestEnabled) {
     const d = new Date();
     const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -4067,60 +4564,7 @@ setInterval(() => {
     }
   }
 }, 15000);
-document.getElementById("searchInput").oninput = () => document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") flushState();
-});
-window.addEventListener("pagehide", () => { flushState(); });
-window.addEventListener("beforeunload", () => { flushState(); });
-
-function registerPwaServiceWorker() {
-  if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
-  const isLocal = location.hostname === "localhost" || location.hostname === "127.0.0.1";
-  if (location.protocol !== "https:" && !isLocal) return;
-
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (refreshing) return;
-    refreshing = true;
-    location.reload();
-  });
-
-  navigator.serviceWorker.register("./sw.js").then((reg) => {
-    const promptReload = (worker) => {
-      if (!worker) return;
-      showUpdateBanner("Hay una versión nueva — recargar", () => {
-        worker.postMessage({ type: "SKIP_WAITING" });
-      });
-    };
-
-    if (reg.waiting) {
-      promptReload(reg.waiting);
-    }
-    reg.addEventListener("updatefound", () => {
-      const next = reg.installing;
-      if (!next) return;
-      next.addEventListener("statechange", () => {
-        if (next.state === "installed" && navigator.serviceWorker.controller) {
-          promptReload(next);
-        }
-      });
-    });
-  }).catch(() => {});
-}
-
-async function bootstrap() {
-  await initStorage();
-  renderAll();
-  const loading = document.getElementById("loadingScreen");
-  if (loading) loading.style.display = "none";
-  registerPwaServiceWorker();
-  restartAutoSyncTimer();
-  if (typeof window !== "undefined" && window.showDirectoryPicker) {
-    syncSyncthing(false, { silentIfNoFolder: true });
-  }
-}
-
-bootstrap();
+document.getElementById("searchInput").oninput = () => renderTasks();
 document.getElementById("newTaskInput").oninput = () => renderSuggestions();
 document.getElementById("newTaskInput").onkeydown = (e) => { if (e.key === "Enter") addTask(); };
 document.addEventListener("click", (e) => {

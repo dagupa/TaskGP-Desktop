@@ -1,5 +1,5 @@
 // GENERADO por scripts/build-web.mjs — no editar
-const CACHE_VERSION = "taskgp-pwa-7df2f6ed4994";
+const CACHE_VERSION = "taskgp-pwa-25b308ca8404";
 const SHELL_URLS = [
   "./",
   "./index.html",

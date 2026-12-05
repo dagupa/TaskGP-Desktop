@@ -18,6 +18,7 @@ function encodeSnapshot({
   tags = [],
   taskTags = [],
   savedViews = [],
+  templates = [],
   exportedAt = Date.now(),
   incremental = false,
   sinceMillis = 0,
@@ -124,6 +125,21 @@ function encodeSnapshot({
     hlc: sv.hlc || "",
     deleted: !!sv.deleted,
   }));
+  if (templates.length > 0) {
+    root.templates = templates.map(tp => ({
+      id: tp.id,
+      title: tp.title,
+      note: tp.note || "",
+      important: !!tp.important,
+      priority: tp.priority ?? 0,
+      repeatRule: tp.repeatRule ?? null,
+      repeatFromCompletion: !!tp.repeatFromCompletion,
+      steps: Array.isArray(tp.steps) ? tp.steps : [],
+      updatedAt: tp.updatedAt,
+      hlc: tp.hlc || "",
+      deleted: !!tp.deleted,
+    }));
+  }
   return JSON.stringify(root, null, 2);
 }
 
@@ -223,6 +239,19 @@ function decodeSnapshot(jsonText) {
       hlc: o.hlc || "",
       deleted: !!o.deleted,
     })),
+    templates: (root.templates || []).map(o => ({
+      id: o.id,
+      title: o.title,
+      note: o.note || "",
+      important: !!o.important,
+      priority: o.priority ?? 0,
+      repeatRule: o.repeatRule ?? null,
+      repeatFromCompletion: !!o.repeatFromCompletion,
+      steps: Array.isArray(o.steps) ? o.steps : [],
+      updatedAt: o.updatedAt,
+      hlc: o.hlc || "",
+      deleted: !!o.deleted,
+    })),
   };
 }
 
@@ -253,6 +282,7 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
   stateObj.tags = stateObj.tags || [];
   stateObj.taskTags = stateObj.taskTags || [];
   stateObj.savedViews = stateObj.savedViews || [];
+  stateObj.templates = stateObj.templates || [];
 
   let mergedLists = 0, mergedTasks = 0, mergedSteps = 0, mergedAttachments = 0;
   const deletedAttachmentCandidates = [];
@@ -289,6 +319,7 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
   });
   mergeById(stateObj.tags, snapshot.tags);
   mergeById(stateObj.savedViews, snapshot.savedViews);
+  mergeById(stateObj.templates, snapshot.templates || []);
 
   const ttMap = new Map(stateObj.taskTags.map((it, i) => [`${it.taskId}\u0000${it.tagId}`, i]));
   for (const remote of snapshot.taskTags) {
@@ -322,6 +353,7 @@ function purgeConfirmedTombstones(stateObj, lastFullExportAt, cutoffMillis) {
   stateObj.tags = (stateObj.tags || []).filter(keep);
   stateObj.taskTags = (stateObj.taskTags || []).filter(keep);
   stateObj.savedViews = (stateObj.savedViews || []).filter(keep);
+  stateObj.templates = (stateObj.templates || []).filter(keep);
   return purged;
 }
 
@@ -561,6 +593,7 @@ async function syncWithStore({
       tags: stateObj.tags || [],
       taskTags: stateObj.taskTags || [],
       savedViews: stateObj.savedViews || [],
+      templates: stateObj.templates || [],
       exportedAt: exportTs,
       stale: exportStale,
     }));
@@ -579,6 +612,7 @@ async function syncWithStore({
       tags: (stateObj.tags || []).filter(x => x.updatedAt > since),
       taskTags: (stateObj.taskTags || []).filter(x => x.updatedAt > since),
       savedViews: (stateObj.savedViews || []).filter(x => x.updatedAt > since),
+      templates: (stateObj.templates || []).filter(x => x.updatedAt > since),
       exportedAt: exportTs,
       incremental: true,
       sinceMillis: since,

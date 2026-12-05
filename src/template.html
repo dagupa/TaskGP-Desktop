@@ -44,6 +44,11 @@
         <button class="btn soft-yellow" onclick="openGroupModal()" title="Crear grupo">📁 Grupo</button>
       </div>
       <div class="btn-row">
+        <button class="btn" onclick="openTemplatesModal()" title="Plantillas de tareas">📋 Plantillas</button>
+        <button class="btn" onclick="openCommandPalette()" title="Paleta de comandos (Ctrl+K)">⌘ Comandos</button>
+      </div>
+      <div id="syncStatusBadge" class="sync-badge" onclick="handleSyncBadgeClick()" title="Estado de sincronización Syncthing">⚪ Sync: comprobando…</div>
+      <div class="btn-row">
         <button class="btn" onclick="openSettingsModal()" title="Configuración y sincronización">⚙ Config</button>
         <button class="btn" onclick="openModal('helpModal')">❓ Ayuda</button>
         <button class="btn" onclick="openModal('aboutModal')">ℹ Acerca</button>
@@ -55,14 +60,38 @@
   <main>
     <div class="main-header">
       <h2 id="mainTitle">Mi día</h2>
-      <select id="sortSelect" onchange="renderTasks()">
-        <option value="manual">Orden manual</option>
-        <option value="due">Fecha de vencimiento</option>
-        <option value="priority">Prioridad</option>
-        <option value="important">Importancia</option>
-        <option value="alpha">Alfabético</option>
-      </select>
-      <button class="btn" id="selectModeBtn" onclick="toggleSelectionMode()" title="Seleccionar varias tareas">☐ Seleccionar</button>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button class="btn" id="myDaySuggestBtn" onclick="openMyDaySuggestionsModal()" title="Sugerencias inteligentes para Mi día" style="display:none;">✨ Sugerencias</button>
+        <select id="viewModeSelect" onchange="changeMainViewMode(this.value)" title="Modo de vista">
+          <option value="list">☰ Lista</option>
+          <option value="calendar">📅 Calendario</option>
+          <option value="kanban">▦ Tablero</option>
+        </select>
+        <select id="sortSelect" onchange="renderTasks()">
+          <option value="manual">Orden manual</option>
+          <option value="due">Fecha de vencimiento</option>
+          <option value="priority">Prioridad</option>
+          <option value="important">Importancia</option>
+          <option value="alpha">Alfabético</option>
+        </select>
+        <button class="btn" id="selectModeBtn" onclick="toggleSelectionMode()" title="Seleccionar varias tareas">☐ Seleccionar</button>
+      </div>
+    </div>
+    <div id="quickFilterBar" class="quick-filter-bar">
+      <button class="chip" data-qf="pending" onclick="toggleQuickFilter('pending')">Pendientes</button>
+      <button class="chip" data-qf="today" onclick="toggleQuickFilter('today')">Hoy</button>
+      <button class="chip" data-qf="overdue" onclick="toggleQuickFilter('overdue')">Vencidas</button>
+      <button class="chip" data-qf="high" onclick="toggleQuickFilter('high')">Alta prioridad</button>
+      <button class="chip" data-qf="att" onclick="toggleQuickFilter('att')">Con adjuntos</button>
+      <button class="chip" data-qf="nodate" onclick="toggleQuickFilter('nodate')">Sin fecha</button>
+      <button class="chip" id="clearQuickFiltersBtn" onclick="clearQuickFilters()" style="display:none;">✕ Limpiar</button>
+    </div>
+    <div id="pomodoroBar" class="pomodoro-bar" style="display:none;">
+      <span id="pomodoroLabel" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">⏱ Enfoque</span>
+      <strong id="pomodoroTime" style="font-variant-numeric:tabular-nums;">25:00</strong>
+      <button class="btn" id="pomodoroToggleBtn" onclick="togglePomodoroRunning()">⏸</button>
+      <button class="btn" onclick="switchPomodoroPhase()" title="Cambiar Trabajo/Descanso">⇄</button>
+      <button class="btn" onclick="stopPomodoro()" title="Detener">✕</button>
     </div>
     <div class="task-list" id="taskList"></div>
     <div id="suggestBox" style="display:none;border-top:1px solid var(--border);background:var(--surface);max-height:180px;overflow-y:auto;"></div>
@@ -256,6 +285,10 @@
           <span>🖱 Sonido de clic</span>
           <input id="clickSoundToggle" type="checkbox" onchange="toggleClickSound(this.checked)" />
         </div>
+        <div class="toggle-row">
+          <span>📐 Modo compacto</span>
+          <input id="compactToggle" type="checkbox" onchange="toggleCompactMode(this.checked)" />
+        </div>
       </div>
 
       <div class="settings-sec">
@@ -314,6 +347,40 @@
       <div id="statsWeeks"></div>
       <div class="btn-row" style="margin-top:6px;">
         <button class="btn primary" onclick="closeModal('statsModal')">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Paleta de Comandos -->
+  <div class="modal-backdrop" id="commandPaletteBackdrop">
+    <div class="modal" style="max-width:500px">
+      <h3>⌘ Paleta de comandos <small style="font-weight:400;color:var(--muted);font-size:12px;">(Ctrl+K)</small></h3>
+      <input id="cmdPaletteInput" type="text" placeholder="Ir a lista, vista, etiqueta, acción o tarea..." oninput="renderCommandPalette()" onkeydown="handleCommandPaletteKey(event)" />
+      <div id="cmdPaletteResults" class="picker-list"></div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button class="btn" onclick="closeModal('commandPaletteBackdrop')">Cerrar (Esc)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Sugerencias Mi día -->
+  <div class="modal-backdrop" id="myDaySuggestBackdrop">
+    <div class="modal" style="max-width:480px">
+      <h3>✨ Sugerencias para Mi día</h3>
+      <div id="myDaySuggestList" class="picker-list" style="max-height:360px;"></div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button class="btn primary" onclick="closeModal('myDaySuggestBackdrop')">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Plantillas -->
+  <div class="modal-backdrop" id="templatesModalBackdrop">
+    <div class="modal" style="max-width:460px">
+      <h3>📋 Plantillas de tareas</h3>
+      <div id="templatesList" class="picker-list" style="max-height:320px;"></div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button class="btn primary" onclick="closeModal('templatesModalBackdrop')">Cerrar</button>
       </div>
     </div>
   </div>

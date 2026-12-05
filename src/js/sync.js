@@ -32,6 +32,7 @@ async function pickSyncFolder() {
   }
   try {
     syncDirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+    syncFolderState = "granted";
     await saveSyncDirHandle(syncDirHandle);
     await syncSyncthing();
   } catch {}
@@ -87,6 +88,7 @@ async function syncSyncthing(fullRecovery = false, { silentIfNoFolder = false } 
       }
       if (typeof flushState === "function") await flushState();
       else saveState();
+      syncFolderState = "granted";
       renderAll();
       if (!silentIfNoFolder) {
         const msg = `Sync: ${res.mergedLists} listas, ${res.mergedTasks} tareas, ${res.mergedSteps} pasos` +
@@ -103,6 +105,8 @@ async function syncSyncthing(fullRecovery = false, { silentIfNoFolder = false } 
       };
       if (typeof flushState === "function") await flushState();
       else saveState();
+      syncFolderState = "error";
+      if (typeof renderSyncStatusBadge === "function") renderSyncStatusBadge();
       if (!silentIfNoFolder) showToast(`Error de sync: ${state.syncMeta.lastStatus.error}`);
       return null;
     }
@@ -138,4 +142,57 @@ function exportSnapshotFile() {
   a.href = URL.createObjectURL(blob);
   a.download = `todoclone-sync-${state.deviceId}.json`;
   a.click();
+}
+
+async function refreshSyncFolderState() {
+  if (typeof window === "undefined" || !window.showDirectoryPicker) {
+    syncFolderState = "unsupported";
+    renderSyncStatusBadge();
+    return syncFolderState;
+  }
+  if (syncDirHandle) {
+    syncFolderState = "granted";
+    renderSyncStatusBadge();
+    return syncFolderState;
+  }
+  try {
+    const saved = await loadSyncDirHandle();
+    if (!saved) { syncFolderState = "no-handle"; }
+    else if (saved.queryPermission) {
+      const perm = await saved.queryPermission({ mode: "readwrite" });
+      syncFolderState = perm === "granted" ? "granted" : "prompt";
+    } else {
+      syncFolderState = "no-handle";
+    }
+  } catch {
+    syncFolderState = "no-handle";
+  }
+  renderSyncStatusBadge();
+  return syncFolderState;
+}
+
+function renderSyncStatusBadge() {
+  const el = document.getElementById("syncStatusBadge");
+  if (!el) return;
+  const st = state.syncMeta?.lastStatus;
+  if (syncFolderState === "unsupported") {
+    el.textContent = "⚪ Sin carpeta directa (usa Exportar/Importar)";
+  } else if (syncFolderState === "error" || st?.error) {
+    el.textContent = `🔴 Error de sync — clic para reintentar`;
+  } else if (syncFolderState === "prompt") {
+    el.textContent = "🟡 Carpeta pendiente de permiso — clic para sync";
+  } else if (syncFolderState === "no-handle") {
+    el.textContent = "⚪ Sin carpeta Syncthing — clic para elegir";
+  } else if (st?.timestamp) {
+    const mins = Math.max(0, Math.round((nowMs() - st.timestamp) / 60000));
+    const ago = mins < 1 ? "ahora" : mins < 60 ? `hace ${mins} min` : `hace ${Math.round(mins / 60)} h`;
+    el.textContent = `🟢 Sync OK (${ago})`;
+  } else {
+    el.textContent = "🟢 Carpeta lista — clic para sincronizar";
+  }
+}
+
+function handleSyncBadgeClick() {
+  if (syncFolderState === "unsupported") openSettingsModal();
+  else syncSyncthing();
 }

@@ -338,3 +338,43 @@ test("ZIP backup writer/reader round-trips entries (stored)", async () => {
   assert.deepEqual([...map.get("attachments/abc123")], [1, 2, 3, 4, 255]);
   assert.equal(api.crc32(enc.encode("123456789")), 0xCBF43926);
 });
+
+test("renderNoteMarkdown escapes HTML and renders markdown links, bold, code and checklists", () => {
+  const html = util.renderNoteMarkdown("<script>alert(1)</script>\n**Importante** ver `cmd` en https://example.com/a?b=1\n- [ ] Paso 1\n- [x] Paso 2");
+  assert.ok(!html.includes("<script>"));
+  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(html.includes("<strong>Importante</strong>"));
+  assert.ok(html.includes("<code"));
+  assert.ok(html.includes('href="https://example.com/a?b=1"'));
+  assert.ok(html.includes("☐ Paso 1"));
+  assert.ok(html.includes("☑ Paso 2"));
+});
+
+test("templates sync across full and incremental snapshots and purge tombstones", async () => {
+  const folder = new InMemoryFolder();
+  const clock = { now: BASE };
+  const a = makeDevice("A", clock, folder);
+  const b = makeDevice("B", clock, folder);
+
+  a.state.templates = [
+    { id: "tp1", title: "Checklist viaje", note: "Pasaporte", important: true, priority: 2, repeatRule: null, repeatFromCompletion: false, steps: ["Maleta", "Cargador"], updatedAt: clock.now, hlc: hlc.HlcClockEngine.format(clock.now, 0, "devA"), deleted: false },
+  ];
+  await a.sync();
+  await b.sync();
+  assert.equal(b.state.templates.length, 1);
+  assert.deepEqual(b.state.templates[0].steps, ["Maleta", "Cargador"]);
+
+  clock.now += HOUR;
+  a.state.templates[0].deleted = true;
+  a.state.templates[0].updatedAt = clock.now;
+  a.state.templates[0].hlc = hlc.HlcClockEngine.format(clock.now, 0, "devA");
+  const incRes = await a.sync();
+  assert.equal(incRes.incremental, true);
+  clock.now += HOUR;
+  await b.sync();
+  assert.equal(b.state.templates[0].deleted, true);
+
+  clock.now += 31 * DAY;
+  await a.sync(true);
+  assert.equal(a.state.templates.length, 0);
+});

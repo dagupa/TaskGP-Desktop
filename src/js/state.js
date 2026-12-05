@@ -59,12 +59,19 @@ let firedReminders = new Map(); // taskId -> reminderAt ya notificado
 let selectionMode = false;
 const selectedTaskIds = new Set();
 let visibleTaskIds = [];
+let mainViewMode = "list"; // "list" | "calendar" | "kanban"
+let calendarCursor = new Date();
+const activeQuickFilters = new Set();
+let notePreviewMode = false;
+let pomodoroState = { taskId: null, mode: "work", secondsLeft: 25 * 60, running: false, timerId: null };
+let syncFolderState = "unknown"; // "unsupported" | "no-handle" | "prompt" | "granted" | "error"
 let lastDigestDate = null;
 function activeListGroups() { return (state.listGroups || []).filter(g => !g.deleted).sort((a, b) => a.position - b.position); }
 function activeLists() { return state.lists.filter(l => !l.deleted).sort((a, b) => a.position - b.position); }
 function activeTasks() { return state.tasks.filter(t => !t.deleted); }
 function activeTags() { return (state.tags || []).filter(t => !t.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
 function activeSavedViews() { return (state.savedViews || []).filter(v => !v.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
+function activeTemplates() { return (state.templates || []).filter(tp => !tp.deleted).sort((a, b) => a.title.localeCompare(b.title)); }
 function getTagIdsForTask(taskId) {
   return (state.taskTags || []).filter(tt => !tt.deleted && tt.taskId === taskId).map(tt => tt.tagId);
 }
@@ -124,4 +131,33 @@ function filterTasksForSource(src, search) {
     });
   }
   return all.filter(t => t.listId === src);
+}
+
+function applyQuickFilters(items) {
+  if (!activeQuickFilters.size) return items;
+  const tEpoch = dateToEpochDay(new Date());
+  const attTaskIds = activeQuickFilters.has("att")
+    ? new Set(state.attachments.filter(a => !a.deleted).map(a => a.taskId))
+    : null;
+  return items.filter(t => {
+    if (activeQuickFilters.has("pending") && t.completedAt != null) return false;
+    if (activeQuickFilters.has("today") && t.dueDate !== tEpoch) return false;
+    if (activeQuickFilters.has("overdue") && !(t.dueDate != null && t.dueDate < tEpoch && t.completedAt == null)) return false;
+    if (activeQuickFilters.has("high") && (t.priority || 0) !== 3) return false;
+    if (attTaskIds && !attTaskIds.has(t.id)) return false;
+    if (activeQuickFilters.has("nodate") && t.dueDate != null) return false;
+    return true;
+  });
+}
+
+function getMyDaySuggestions() {
+  const tStr = todayStr();
+  const tEpoch = dateToEpochDay(new Date());
+  const open = activeTasks().filter(t => t.completedAt == null && t.myDay !== tStr);
+  const overdue = open.filter(t => t.dueDate != null && t.dueDate < tEpoch);
+  const overdueIds = new Set(overdue.map(t => t.id));
+  const dueToday = open.filter(t => t.dueDate === tEpoch && !overdueIds.has(t.id));
+  const used = new Set([...overdueIds, ...dueToday.map(t => t.id)]);
+  const highPrio = open.filter(t => (t.priority || 0) === 3 && !used.has(t.id));
+  return { overdue, dueToday, highPrio };
 }

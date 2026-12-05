@@ -126,6 +126,8 @@ function openSettingsModal() {
   document.getElementById("themeSelect").value = state.theme;
   document.getElementById("soundToggle").checked = !!state.soundEnabled;
   document.getElementById("clickSoundToggle").checked = !!state.clickSoundEnabled;
+  const cmpEl = document.getElementById("compactToggle");
+  if (cmpEl) cmpEl.checked = !!state.compactMode;
   document.getElementById("digestToggle").checked = !!state.digestEnabled;
   document.getElementById("digestTime").value = state.digestTime || "09:00";
   document.getElementById("digestTimeWrap").style.display = state.digestEnabled ? "block" : "none";
@@ -158,6 +160,20 @@ function openSettingsModal() {
 function changeTheme(val) { state.theme = val; saveState(); applyTheme(); }
 function toggleSound(val) { state.soundEnabled = val; saveState(); }
 function toggleClickSound(val) { state.clickSoundEnabled = val; saveState(); if (val) playClick(); }
+function toggleCompactMode(val) { state.compactMode = !!val; saveState(); renderAll(); }
+function changeMainViewMode(mode) { mainViewMode = mode || "list"; renderTasks(); }
+function shiftCalendarMonth(delta) {
+  if (delta === 0) calendarCursor = new Date();
+  else calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() + delta, 1);
+  renderTasks();
+}
+function toggleQuickFilter(key) {
+  if (activeQuickFilters.has(key)) activeQuickFilters.delete(key);
+  else activeQuickFilters.add(key);
+  renderAll();
+}
+function clearQuickFilters() { activeQuickFilters.clear(); renderAll(); }
+function toggleNotePreview() { notePreviewMode = !notePreviewMode; renderDetail(); }
 async function toggleDigest(val) {
   if (val) await ensureNotificationPermission();
   state.digestEnabled = val;
@@ -562,4 +578,249 @@ function startVoiceNote(taskId) {
     touchEntity(task);
     saveState();
   }, noteEl);
+}
+
+// ---- Paleta de comandos (Ctrl+K) ----
+let _cmdPaletteItems = [];
+function openCommandPalette() {
+  const inp = document.getElementById("cmdPaletteInput");
+  if (inp) inp.value = "";
+  renderCommandPalette();
+  openModal("commandPaletteBackdrop");
+  setTimeout(() => inp?.focus(), 0);
+}
+function renderCommandPalette() {
+  const wrap = document.getElementById("cmdPaletteResults");
+  if (!wrap) return;
+  const q = (document.getElementById("cmdPaletteInput")?.value || "").trim().toLowerCase();
+  const items = [
+    { icon: "☀", label: "Ir a Mi día", run: () => { currentSource = "myday"; renderAll(); } },
+    { icon: "☆", label: "Ir a Importante", run: () => { currentSource = "important"; renderAll(); } },
+    { icon: "📅", label: "Ir a Planeado", run: () => { currentSource = "planned"; renderAll(); } },
+    { icon: "🏠", label: "Ir a Todas", run: () => { currentSource = "all"; renderAll(); } },
+    { icon: "🔄", label: "Sincronizar con Syncthing", run: () => syncSyncthing() },
+    { icon: "📊", label: "Ver estadísticas", run: () => openStatsModal() },
+    { icon: "📋", label: "Abrir plantillas", run: () => openTemplatesModal() },
+    { icon: "⚙", label: "Abrir configuración", run: () => openSettingsModal() },
+    { icon: "🌓", label: "Alternar modo claro / oscuro", run: () => changeTheme(document.body.classList.contains("dark") ? "light" : "dark") },
+  ];
+  activeLists().forEach(l => items.push({ icon: ICON_MAP[l.icon] || "☰", label: `Lista: ${l.name}`, run: () => { currentSource = l.id; renderAll(); } }));
+  activeTags().forEach(tg => items.push({ icon: "#", label: `Etiqueta: #${tg.name}`, run: () => { currentSource = `tag_${tg.id}`; renderAll(); } }));
+  activeSavedViews().forEach(sv => items.push({ icon: "🔍", label: `Vista: ${sv.name}`, run: () => { currentSource = `view_${sv.id}`; renderAll(); } }));
+  activeTasks().filter(t => t.completedAt == null).slice(0, 80).forEach(t => {
+    items.push({ icon: "○", label: `Tarea: ${t.title}`, run: () => { selectedTaskId = t.id; currentSource = t.listId; renderAll(); } });
+  });
+  _cmdPaletteItems = (q ? items.filter(it => it.label.toLowerCase().includes(q)) : items).slice(0, 20);
+  wrap.innerHTML = _cmdPaletteItems.length
+    ? ""
+    : `<p style="font-size:13px;color:var(--muted);margin:4px 0;">Sin resultados.</p>`;
+  _cmdPaletteItems.forEach((it) => {
+    const row = document.createElement("div");
+    row.className = "picker-row";
+    row.innerHTML = `<span>${escapeHtml(it.icon)}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.label)}</span>`;
+    row.onclick = () => { closeModal("commandPaletteBackdrop"); it.run(); };
+    wrap.appendChild(row);
+  });
+}
+function handleCommandPaletteKey(e) {
+  if (e.key === "Enter" && _cmdPaletteItems.length) {
+    e.preventDefault();
+    closeModal("commandPaletteBackdrop");
+    _cmdPaletteItems[0].run();
+  }
+}
+
+// ---- Sugerencias inteligentes para Mi día ----
+function openMyDaySuggestionsModal() {
+  renderMyDaySuggestionsModal();
+  openModal("myDaySuggestBackdrop");
+}
+function renderMyDaySuggestionsModal() {
+  const wrap = document.getElementById("myDaySuggestList");
+  if (!wrap) return;
+  const { overdue, dueToday, highPrio } = getMyDaySuggestions();
+  wrap.innerHTML = "";
+  const addSection = (title, list) => {
+    if (!list.length) return;
+    const hdr = document.createElement("div");
+    hdr.className = "section-hdr";
+    hdr.textContent = title;
+    wrap.appendChild(hdr);
+    list.forEach(tk => {
+      const row = document.createElement("div");
+      row.className = "picker-row";
+      row.innerHTML = `<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tk.title)}</span>
+        <button class="btn primary" style="padding:3px 8px;font-size:12px;">+ Mi día</button>`;
+      row.querySelector("button").onclick = (e) => { e.stopPropagation(); addSuggestionToMyDay(tk.id); };
+      wrap.appendChild(row);
+    });
+  };
+  addSection("Vencidas", overdue);
+  addSection("Vencen hoy", dueToday);
+  addSection("Prioridad alta", highPrio);
+  if (!overdue.length && !dueToday.length && !highPrio.length) {
+    wrap.innerHTML = `<p style="font-size:13px;color:var(--muted);margin:6px 0;">¡Todo al día! No hay tareas sugeridas pendientes.</p>`;
+  }
+}
+function addSuggestionToMyDay(taskId) {
+  const tk = state.tasks.find(t => t.id === taskId && !t.deleted);
+  if (!tk) return;
+  tk.myDay = todayStr();
+  touchEntity(tk);
+  saveState();
+  renderAll();
+  renderMyDaySuggestionsModal();
+}
+
+// ---- Temporizador Pomodoro / Enfoque ----
+function startPomodoroForTask(taskId) {
+  if (pomodoroState.timerId) { clearInterval(pomodoroState.timerId); pomodoroState.timerId = null; }
+  pomodoroState = { taskId, mode: "work", secondsLeft: 25 * 60, running: true, timerId: null };
+  pomodoroState.timerId = setInterval(_tickPomodoro, 1000);
+  renderPomodoroBar();
+}
+function _tickPomodoro() {
+  if (!pomodoroState.running) return;
+  if (pomodoroState.secondsLeft > 0) {
+    pomodoroState.secondsLeft--;
+    renderPomodoroBar();
+    return;
+  }
+  playDing();
+  if (pomodoroState.mode === "work") {
+    const tStr = todayStr();
+    const prev = state.pomodoroStats?.date === tStr ? (state.pomodoroStats.count || 0) : 0;
+    state.pomodoroStats = { date: tStr, count: prev + 1 };
+    saveState();
+    if ("Notification" in window && Notification.permission === "granted") {
+      new Notification("TaskGP — Enfoque completado", { body: "¡Hora de un descanso de 5 minutos!" });
+    } else {
+      showToast("🍅 Sesión completada — descanso de 5 min");
+    }
+    pomodoroState.mode = "break";
+    pomodoroState.secondsLeft = 5 * 60;
+  } else {
+    showToast("⏱ Fin del descanso — listo para otro bloque");
+    pomodoroState.mode = "work";
+    pomodoroState.secondsLeft = 25 * 60;
+    pomodoroState.running = false;
+  }
+  renderPomodoroBar();
+}
+function togglePomodoroRunning() {
+  pomodoroState.running = !pomodoroState.running;
+  renderPomodoroBar();
+}
+function switchPomodoroPhase() {
+  pomodoroState.mode = pomodoroState.mode === "work" ? "break" : "work";
+  pomodoroState.secondsLeft = (pomodoroState.mode === "work" ? 25 : 5) * 60;
+  renderPomodoroBar();
+}
+function stopPomodoro() {
+  if (pomodoroState.timerId) clearInterval(pomodoroState.timerId);
+  pomodoroState = { taskId: null, mode: "work", secondsLeft: 25 * 60, running: false, timerId: null };
+  renderPomodoroBar();
+}
+function renderPomodoroBar() {
+  const bar = document.getElementById("pomodoroBar");
+  if (!bar) return;
+  if (!pomodoroState.taskId) { bar.style.display = "none"; return; }
+  bar.style.display = "flex";
+  const tk = state.tasks.find(t => t.id === pomodoroState.taskId && !t.deleted);
+  const mm = String(Math.floor(pomodoroState.secondsLeft / 60)).padStart(2, "0");
+  const ss = String(pomodoroState.secondsLeft % 60).padStart(2, "0");
+  const todayCnt = state.pomodoroStats?.date === todayStr() ? (state.pomodoroStats.count || 0) : 0;
+  const phase = pomodoroState.mode === "work" ? "🍅 Enfoque" : "☕ Descanso";
+  document.getElementById("pomodoroLabel").textContent = `${phase}${tk ? ": " + tk.title : ""} (hoy: ${todayCnt})`;
+  document.getElementById("pomodoroTime").textContent = `${mm}:${ss}`;
+  document.getElementById("pomodoroToggleBtn").textContent = pomodoroState.running ? "⏸" : "▶";
+}
+
+// ---- Plantillas reutilizables ----
+function saveTaskAsTemplate(taskId) {
+  const tk = state.tasks.find(t => t.id === taskId && !t.deleted);
+  if (!tk) return;
+  const t = nowMs();
+  if (!Array.isArray(state.templates)) state.templates = [];
+  const steps = state.steps.filter(s => !s.deleted && s.taskId === tk.id).sort((a, b) => a.position - b.position).map(s => s.title);
+  state.templates.push({
+    id: uid(),
+    title: tk.title,
+    note: tk.note || "",
+    important: !!tk.important,
+    priority: tk.priority ?? 0,
+    repeatRule: tk.repeatRule ?? null,
+    repeatFromCompletion: !!tk.repeatFromCompletion,
+    steps,
+    updatedAt: t,
+    hlc: hlcTick(),
+    deleted: false,
+  });
+  saveState();
+  showToast(`Plantilla «${tk.title}» guardada`);
+}
+function openTemplatesModal() {
+  const wrap = document.getElementById("templatesList");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  const list = activeTemplates();
+  if (!list.length) {
+    wrap.innerHTML = `<p style="font-size:13px;color:var(--muted);margin:4px 0;">No hay plantillas. Abre una tarea y pulsa «📋 Plantilla» para guardarla.</p>`;
+  } else {
+    list.forEach(tp => {
+      const row = document.createElement("div");
+      row.className = "picker-row";
+      const stepsTxt = tp.steps?.length ? ` (${tp.steps.length} pasos)` : "";
+      row.innerHTML = `<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(tp.title)}${escapeHtml(stepsTxt)}</span>
+        <button class="btn primary" style="padding:3px 8px;font-size:12px;">Usar</button>
+        <button class="btn" style="padding:3px 8px;font-size:12px;" title="Eliminar plantilla">✕</button>`;
+      const [useBtn, delBtn] = row.querySelectorAll("button");
+      useBtn.onclick = () => { instantiateTemplate(tp.id); closeModal("templatesModalBackdrop"); };
+      delBtn.onclick = () => { deleteTemplate(tp.id); openTemplatesModal(); };
+      wrap.appendChild(row);
+    });
+  }
+  openModal("templatesModalBackdrop");
+}
+function instantiateTemplate(templateId) {
+  const tp = (state.templates || []).find(x => x.id === templateId && !x.deleted);
+  if (!tp) return;
+  const t = nowMs();
+  const listId = ["myday", "important", "planned", "all"].includes(currentSource) || currentSource.startsWith("tag_") || currentSource.startsWith("view_")
+    ? ensureDefaultList()
+    : currentSource;
+  const taskId = uid();
+  state.tasks.push({
+    id: taskId,
+    listId,
+    title: tp.title,
+    note: tp.note || "",
+    dueDate: currentSource === "planned" ? dateToEpochDay(new Date()) : null,
+    reminderAt: null,
+    important: !!tp.important || currentSource === "important",
+    priority: tp.priority ?? 0,
+    myDay: currentSource === "myday" ? todayStr() : null,
+    repeatRule: tp.repeatRule ?? null,
+    repeatFromCompletion: !!tp.repeatFromCompletion,
+    repeatSourceId: null,
+    completedAt: null,
+    position: t,
+    updatedAt: t,
+    hlc: hlcTick(),
+    deleted: false,
+  });
+  (tp.steps || []).forEach((stTitle, idx) => {
+    state.steps.push({ id: uid(), taskId, title: stTitle, done: false, position: t + idx, updatedAt: t, hlc: hlcTick(), deleted: false });
+  });
+  selectedTaskId = taskId;
+  saveState();
+  renderAll();
+  showToast(`Tarea creada desde plantilla «${tp.title}»`);
+}
+function deleteTemplate(templateId) {
+  const tp = (state.templates || []).find(x => x.id === templateId && !x.deleted);
+  if (!tp) return;
+  tp.deleted = true;
+  touchEntity(tp);
+  saveState();
 }

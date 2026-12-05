@@ -1,9 +1,14 @@
 function renderAll() {
   applyTheme();
+  document.body.classList.toggle("compact", !!state.compactMode);
   document.getElementById("todayLabel").textContent = new Date().toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
+  const sugBtn = document.getElementById("myDaySuggestBtn");
+  if (sugBtn) sugBtn.style.display = (currentSource === "myday" && !document.getElementById("searchInput").value.trim()) ? "inline-block" : "none";
   renderSidebar();
+  renderQuickFilterBar();
   renderTasks();
   renderDetail();
+  if (typeof renderSyncStatusBadge === "function") renderSyncStatusBadge();
 }
 
 function renderSidebar() {
@@ -39,6 +44,21 @@ function renderSidebar() {
     div.className = "nav-item" + (currentSource === key && !search ? " active" : "");
     div.innerHTML = `<span>${ico}</span><span>${name}</span><span class="count">${cnt}</span>`;
     div.onclick = () => { document.getElementById("searchInput").value = ""; currentSource = key; renderAll(); };
+    if (key === "myday" || key === "important") {
+      div.ondragover = (e) => { if (dragTaskId) { e.preventDefault(); div.classList.add("drop-target"); } };
+      div.ondragleave = () => div.classList.remove("drop-target");
+      div.ondrop = (e) => {
+        div.classList.remove("drop-target");
+        if (!dragTaskId) return;
+        e.preventDefault();
+        const tk = state.tasks.find(t => t.id === dragTaskId && !t.deleted);
+        dragTaskId = null;
+        if (!tk) return;
+        if (key === "myday") tk.myDay = todayStr(); else tk.important = true;
+        touchEntity(tk); saveState(); renderAll();
+        showToast(key === "myday" ? "Añadida a Mi día" : "Marcada como importante");
+      };
+    }
     smartNav.appendChild(div);
   });
 
@@ -54,25 +74,42 @@ function renderSidebar() {
     div.className = "nav-item" + (grouped ? " grouped-list" : "") + (currentSource === lst.id && !search ? " active" : "");
     if (!grouped) {
       div.draggable = true;
-      div.ondragstart = () => { dragListId = lst.id; dragGroupId = null; };
-      div.ondragover = (e) => e.preventDefault();
-      div.ondrop = (e) => {
-        e.preventDefault();
-        if (!dragListId || dragListId === lst.id) return;
-        const fromIdx = al.findIndex(x => x.id === dragListId);
-        const toIdx = al.findIndex(x => x.id === lst.id);
-        if (fromIdx < 0 || toIdx < 0) return;
-        const moved = al.splice(fromIdx, 1)[0];
-        al.splice(toIdx, 0, moved);
-        moved.position = al.length <= 1 ? moved.position
-          : toIdx === 0 ? al[1].position - 1000
-          : toIdx === al.length - 1 ? al[toIdx - 1].position + 1000
-          : (al[toIdx - 1].position + al[toIdx + 1].position) / 2;
-        touchEntity(moved);
-        saveState();
-        renderSidebar();
-      };
+      div.ondragstart = () => { dragListId = lst.id; dragGroupId = null; dragTaskId = null; };
     }
+    div.ondragover = (e) => {
+      if (dragTaskId || (!grouped && dragListId)) {
+        e.preventDefault();
+        if (dragTaskId) div.classList.add("drop-target");
+      }
+    };
+    div.ondragleave = () => div.classList.remove("drop-target");
+    div.ondrop = (e) => {
+      div.classList.remove("drop-target");
+      if (dragTaskId) {
+        e.preventDefault();
+        const tk = state.tasks.find(t => t.id === dragTaskId && !t.deleted);
+        dragTaskId = null;
+        if (!tk || tk.listId === lst.id) return;
+        tk.listId = lst.id;
+        touchEntity(tk); saveState(); renderAll();
+        showToast(`Movida a «${lst.name}»`);
+        return;
+      }
+      if (grouped || !dragListId || dragListId === lst.id) return;
+      e.preventDefault();
+      const fromIdx = al.findIndex(x => x.id === dragListId);
+      const toIdx = al.findIndex(x => x.id === lst.id);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const moved = al.splice(fromIdx, 1)[0];
+      al.splice(toIdx, 0, moved);
+      moved.position = al.length <= 1 ? moved.position
+        : toIdx === 0 ? al[1].position - 1000
+        : toIdx === al.length - 1 ? al[toIdx - 1].position + 1000
+        : (al[toIdx - 1].position + al[toIdx + 1].position) / 2;
+      touchEntity(moved);
+      saveState();
+      renderSidebar();
+    };
     const ico = ICON_MAP[lst.icon] || "☰";
     div.innerHTML = `<span style="color:${androidIntToHex(lst.color)};font-size:15px;">${ico}</span>
       <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(lst.name)}</span>
@@ -155,7 +192,7 @@ function renderTasks() {
     h.style.color = androidIntToHex(lst.color);
   }
 
-  let items = filterTasksForSource(currentSource, search);
+  let items = applyQuickFilters(filterTasksForSource(currentSource, search));
   visibleTaskIds = items.map(t => t.id);
   for (const id of [...selectedTaskIds]) if (!visibleTaskIds.includes(id)) selectedTaskIds.delete(id);
   let pending = items.filter(t => t.completedAt == null);
@@ -177,11 +214,12 @@ function renderTasks() {
     const done = task.completedAt != null;
     const card = document.createElement("div");
     card.className = "task-card" + (done ? " done" : "") + (task.id === selectedTaskId && !selectionMode ? " selected" : "") + (selectionMode && selectedTaskIds.has(task.id) ? " selected" : "");
-    if (!selectionMode && !done && sort === "manual" && currentSource !== "planned") {
+    if (!selectionMode && !done) {
       card.draggable = true;
-      card.ondragstart = () => { dragTaskId = task.id; };
-      card.ondragover = (e) => e.preventDefault();
+      card.ondragstart = () => { dragTaskId = task.id; dragListId = null; dragGroupId = null; };
+      card.ondragover = (e) => { if (sort === "manual" && currentSource !== "planned" && mainViewMode === "list") e.preventDefault(); };
       card.ondrop = (e) => {
+        if (sort !== "manual" || currentSource === "planned" || mainViewMode !== "list") return;
         e.preventDefault();
         if (!dragTaskId || dragTaskId === task.id) return;
         const fromIdx = pending.findIndex(x => x.id === dragTaskId);
@@ -241,6 +279,25 @@ function renderTasks() {
     card.onclick = () => { if (selectionMode) { toggleTaskSelection(task.id); return; } selectedTaskId = task.id; renderAll(); };
     return card;
   };
+
+  if (mainViewMode === "calendar") {
+    renderCalendarView(container, items);
+    renderBatchBar();
+    return;
+  }
+  if (mainViewMode === "kanban") {
+    renderKanbanView(container, pending, makeCard);
+    if (completed.length > 0) {
+      const hdr = document.createElement("div");
+      hdr.className = "completed-toggle";
+      hdr.textContent = `${showCompleted ? "▼" : "▶"} Completadas (${completed.length})`;
+      hdr.onclick = () => { showCompleted = !showCompleted; renderTasks(); };
+      container.appendChild(hdr);
+      if (showCompleted) completed.forEach(t => container.appendChild(makeCard(t)));
+    }
+    renderBatchBar();
+    return;
+  }
 
   if (currentSource === "planned" && !search) {
     const nowD = new Date();
@@ -477,9 +534,17 @@ async function renderDetail() {
     <div>
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
         <span class="field-label" style="margin:0">Nota</span>
-        <button class="btn" onclick="startVoiceNote('${task.id}')" title="Dictar nota por voz" style="padding:2px 8px">🎤</button>
+        <div style="display:flex;gap:4px;">
+          <button class="chip" onclick="toggleNotePreview()" title="Alternar vista previa Markdown">${notePreviewMode ? "✎ Editar" : "👁 Vista previa"}</button>
+          <button class="btn" onclick="startVoiceNote('${task.id}')" title="Dictar nota por voz" style="padding:2px 8px">🎤</button>
+        </div>
       </div>
-      <textarea id="detNote">${escapeHtml(task.note || "")}</textarea>
+      <textarea id="detNote" style="display:${notePreviewMode ? "none" : "block"}">${escapeHtml(task.note || "")}</textarea>
+      <div id="detNotePreview" class="note-preview" style="display:${notePreviewMode ? "block" : "none"}">${renderNoteMarkdown(task.note || "")}</div>
+    </div>
+    <div class="btn-row">
+      <button class="btn" onclick="startPomodoroForTask('${task.id}')">⏱ Enfoque</button>
+      <button class="btn" onclick="saveTaskAsTemplate('${task.id}')">📋 Plantilla</button>
     </div>
     <button class="btn" onclick="openInGoogleCalendar('${task.id}')">📅 Añadir a Google Calendar</button>
     <button class="btn danger" onclick="deleteTaskWithUndo('${task.id}')">Eliminar tarea</button>
@@ -604,4 +669,138 @@ async function renderDetail() {
     });
   }
   document.getElementById("detNote").oninput = (e) => { task.note = e.target.value; touchEntity(task); saveState(); };
+  panel.ondragover = (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+      e.preventDefault();
+      panel.classList.add("drop-target");
+    }
+  };
+  panel.ondragleave = () => panel.classList.remove("drop-target");
+  panel.ondrop = (e) => {
+    panel.classList.remove("drop-target");
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      e.preventDefault();
+      handleAttachFiles(task.id, { target: { files: e.dataTransfer.files } });
+    }
+  };
+}
+
+function renderQuickFilterBar() {
+  const bar = document.getElementById("quickFilterBar");
+  if (!bar) return;
+  bar.querySelectorAll("[data-qf]").forEach(btn => {
+    btn.classList.toggle("active", activeQuickFilters.has(btn.getAttribute("data-qf")));
+  });
+  const clr = document.getElementById("clearQuickFiltersBtn");
+  if (clr) clr.style.display = activeQuickFilters.size ? "inline-block" : "none";
+}
+
+function renderCalendarView(container, items) {
+  const y = calendarCursor.getFullYear();
+  const m = calendarCursor.getMonth();
+  const monthName = new Date(y, m, 1).toLocaleDateString("es-ES", { month: "long", year: "numeric" });
+  const toolbar = document.createElement("div");
+  toolbar.className = "cal-toolbar";
+  toolbar.innerHTML = `
+    <div style="display:flex;gap:6px;align-items:center;">
+      <button class="btn" onclick="shiftCalendarMonth(-1)">◀</button>
+      <strong style="text-transform:capitalize;">${escapeHtml(monthName)}</strong>
+      <button class="btn" onclick="shiftCalendarMonth(1)">▶</button>
+    </div>
+    <button class="btn" onclick="shiftCalendarMonth(0)">Hoy</button>
+  `;
+  container.appendChild(toolbar);
+
+  const grid = document.createElement("div");
+  grid.className = "cal-grid";
+  ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].forEach(d => {
+    const hdr = document.createElement("div");
+    hdr.className = "cal-dow";
+    hdr.textContent = d;
+    grid.appendChild(hdr);
+  });
+
+  const first = new Date(y, m, 1);
+  const startOffset = (first.getDay() + 6) % 7;
+  const startDate = new Date(y, m, 1 - startOffset);
+  const todayEp = dateToEpochDay(new Date());
+  const byDay = new Map();
+  items.forEach(t => {
+    if (t.dueDate == null) return;
+    if (!byDay.has(t.dueDate)) byDay.set(t.dueDate, []);
+    byDay.get(t.dueDate).push(t);
+  });
+
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
+    const ep = dateToEpochDay(d);
+    const cell = document.createElement("div");
+    cell.className = "cal-cell" + (d.getMonth() !== m ? " other-month" : "") + (ep === todayEp ? " today" : "");
+    cell.ondragover = (e) => { if (dragTaskId) e.preventDefault(); };
+    cell.ondrop = (e) => {
+      if (!dragTaskId) return;
+      e.preventDefault();
+      const tk = state.tasks.find(x => x.id === dragTaskId && !x.deleted);
+      dragTaskId = null;
+      if (!tk) return;
+      tk.dueDate = ep;
+      touchEntity(tk); saveState(); renderAll();
+    };
+    const num = document.createElement("div");
+    num.className = "cal-day-num";
+    num.textContent = String(d.getDate());
+    cell.appendChild(num);
+    (byDay.get(ep) || []).slice(0, 4).forEach(tk => {
+      const pill = document.createElement("div");
+      pill.className = "cal-pill" + (tk.completedAt != null ? " done" : "");
+      pill.textContent = tk.title;
+      pill.title = tk.title;
+      pill.draggable = true;
+      pill.ondragstart = () => { dragTaskId = tk.id; };
+      pill.onclick = (e) => { e.stopPropagation(); selectedTaskId = tk.id; renderAll(); };
+      cell.appendChild(pill);
+    });
+    const extra = (byDay.get(ep) || []).length - 4;
+    if (extra > 0) {
+      const more = document.createElement("div");
+      more.style.cssText = "font-size:10px;color:var(--muted);";
+      more.textContent = `+${extra} más`;
+      cell.appendChild(more);
+    }
+    grid.appendChild(cell);
+  }
+  container.appendChild(grid);
+}
+
+function renderKanbanView(container, pending, makeCard) {
+  const board = document.createElement("div");
+  board.className = "kanban-board";
+  const cols = [
+    [0, "Ninguna"],
+    [1, "Baja"],
+    [2, "Media"],
+    [3, "Alta"],
+  ];
+  cols.forEach(([prio, label]) => {
+    const col = document.createElement("div");
+    col.className = "kanban-col";
+    col.ondragover = (e) => { if (dragTaskId) e.preventDefault(); };
+    col.ondrop = (e) => {
+      if (!dragTaskId) return;
+      e.preventDefault();
+      const tk = state.tasks.find(x => x.id === dragTaskId && !x.deleted);
+      dragTaskId = null;
+      if (!tk || (tk.priority || 0) === prio) return;
+      tk.priority = prio;
+      touchEntity(tk); saveState(); renderAll();
+    };
+    const list = pending.filter(t => (t.priority || 0) === prio);
+    const hdr = document.createElement("div");
+    hdr.className = "kanban-col-hdr";
+    hdr.innerHTML = `<span>${label}</span><span>${list.length}</span>`;
+    col.appendChild(hdr);
+    list.forEach(t => col.appendChild(makeCard(t)));
+    board.appendChild(col);
+  });
+  container.appendChild(board);
 }

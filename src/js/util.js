@@ -132,4 +132,19 @@ function computeTaskStats(tasks, today = new Date(), weeks = 8) {
   }
   return { weekly, streak, total: completed.length };
 }
-if (typeof module !== 'undefined') module.exports = { uid, nowMs, todayStr, dateToEpochDay, epochDayToStr, strToEpochDay, toLocalDatetimeValue, hexToAndroidInt, androidIntToHex, escapeHtml, escapeAttr, computeSha256Hex, parseNaturalLanguageTask, computeTaskStats };
+/** Renderiza Markdown ligero seguro (escapeHtml previo): enlaces, **negrita**, `código` y listas `- `. */
+function renderNoteMarkdown(raw) {
+  if (!raw) return `<span style="color:var(--muted);font-size:12px;">Sin notas</span>`;
+  const lines = escapeHtml(raw).split(/\r?\n/);
+  const fmt = (s) => s
+    .replace(/`([^`]+)`/g, `<code style="background:var(--hover);padding:1px 4px;border-radius:4px;font-size:12px;">$1</code>`)
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(https?:\/\/[^\s<]+)/g, `<a href="$1" target="_blank" rel="noopener noreferrer" style="color:var(--primary);text-decoration:underline;">$1</a>`);
+  return lines.map(line => {
+    if (/^- \[x\] /i.test(line)) return `<div>☑ ${fmt(line.slice(6))}</div>`;
+    if (/^- \[ \] /.test(line)) return `<div>☐ ${fmt(line.slice(6))}</div>`;
+    if (/^- /.test(line)) return `<div>• ${fmt(line.slice(2))}</div>`;
+    return line ? `<div>${fmt(line)}</div>` : `<div style="height:6px;"></div>`;
+  }).join("");
+}
+if (typeof module !== 'undefined') module.exports = { uid, nowMs, todayStr, dateToEpochDay, epochDayToStr, strToEpochDay, toLocalDatetimeValue, hexToAndroidInt, androidIntToHex, escapeHtml, escapeAttr, computeSha256Hex, parseNaturalLanguageTask, computeTaskStats, renderNoteMarkdown };

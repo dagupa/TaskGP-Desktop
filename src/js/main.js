@@ -92,9 +92,38 @@ async function bootstrap() {
   if (loading) loading.style.display = "none";
   registerPwaServiceWorker();
   restartAutoSyncTimer();
+  if (typeof refreshSyncFolderState === "function") await refreshSyncFolderState();
   if (typeof window !== "undefined" && window.showDirectoryPicker) {
     syncSyncthing(false, { silentIfNoFolder: true });
   }
 }
+
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p")) {
+    e.preventDefault();
+    if (typeof openCommandPalette === "function") openCommandPalette();
+    return;
+  }
+  if (e.key === "Escape") {
+    const openBackdrops = Array.from(document.querySelectorAll(".modal-backdrop")).filter(el => el.style.display === "flex");
+    if (openBackdrops.length) {
+      openBackdrops.forEach(el => { el.style.display = "none"; });
+      return;
+    }
+    if (typeof selectionMode !== "undefined" && selectionMode) { toggleSelectionMode(); return; }
+  }
+  const tag = (document.activeElement?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    document.getElementById("newTaskInput")?.focus();
+  } else if (e.key === "/" && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    document.getElementById("searchInput")?.focus();
+  } else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    syncSyncthing();
+  }
+});
 
 bootstrap();

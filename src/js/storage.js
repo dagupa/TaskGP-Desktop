@@ -2,7 +2,7 @@ const STORAGE_KEY = "taskgp_web_v1";
 const TASKGP_DB_NAME = "taskgp_db";
 const TASKGP_DB_VERSION = 3;
 const TASKGP_CHANNEL_NAME = "taskgp";
-const META_KEYS = ["deviceId", "theme", "soundEnabled", "clickSoundEnabled", "digestEnabled", "digestTime", "hlcLastMs", "hlcLastCnt", "syncMeta", "templates", "compactMode", "pomodoroStats"];
+const META_KEYS = ["deviceId", "theme", "soundEnabled", "clickSoundEnabled", "digestEnabled", "digestTime", "hlcLastMs", "hlcLastCnt", "syncMeta", "templates", "listTemplates", "compactMode", "pomodoroStats"];
 
 function _upgradeStoreItems(tx, storeName, transform) {
   const store = tx.objectStore(storeName);
@@ -143,6 +143,7 @@ function createDefaultState() {
     taskTags: [],
     savedViews: [],
     templates: [],
+    listTemplates: [],
     compactMode: false,
     pomodoroStats: { date: "", count: 0 }
   };
@@ -158,6 +159,7 @@ function normalizeLoadedState(parsed) {
     hlc: g.hlc || ""
   }));
   out.templates = Array.isArray(out.templates) ? out.templates : [];
+  out.listTemplates = Array.isArray(out.listTemplates) ? out.listTemplates : [];
   out.compactMode = !!out.compactMode;
   out.pomodoroStats = (out.pomodoroStats && typeof out.pomodoroStats === "object") ? out.pomodoroStats : { date: "", count: 0 };
   out.lists = (Array.isArray(out.lists) ? out.lists : []).map(l => ({ ...l, hlc: l.hlc || "" }));

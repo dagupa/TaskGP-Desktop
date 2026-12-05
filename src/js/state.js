@@ -72,6 +72,7 @@ function activeTasks() { return state.tasks.filter(t => !t.deleted); }
 function activeTags() { return (state.tags || []).filter(t => !t.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
 function activeSavedViews() { return (state.savedViews || []).filter(v => !v.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
 function activeTemplates() { return (state.templates || []).filter(tp => !tp.deleted).sort((a, b) => a.title.localeCompare(b.title)); }
+function activeListTemplates() { return (state.listTemplates || []).filter(lt => !lt.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
 function getTagIdsForTask(taskId) {
   return (state.taskTags || []).filter(tt => !tt.deleted && tt.taskId === taskId).map(tt => tt.tagId);
 }

@@ -205,6 +205,8 @@ function openListModal(lst = null) {
   document.getElementById("listModalTitle").textContent = lst ? "Editar lista" : "Nueva lista";
   document.getElementById("listNameInput").value = lst ? lst.name : "";
   document.getElementById("deleteListBtn").style.display = lst ? "inline-block" : "none";
+  const tplListBtn = document.getElementById("saveListTplBtn");
+  if (tplListBtn) tplListBtn.style.display = lst ? "inline-block" : "none";
   modalColor = lst ? androidIntToHex(lst.color) : PRESET_COLORS[0];
   modalIcon = lst ? (lst.icon || "list") : "list";
   const groups = activeListGroups();
@@ -760,6 +762,28 @@ function saveTaskAsTemplate(taskId) {
   showToast(`Plantilla «${tk.title}» guardada`);
 }
 function openTemplatesModal() {
+  const ltWrap = document.getElementById("listTemplatesList");
+  if (ltWrap) {
+    ltWrap.innerHTML = "";
+    const ltList = activeListTemplates();
+    if (!ltList.length) {
+      ltWrap.innerHTML = `<p style="font-size:13px;color:var(--muted);margin:4px 0;">No hay plantillas de listas. Edita una lista (✎) y pulsa «📋 Plantilla».</p>`;
+    } else {
+      ltList.forEach(lt => {
+        const row = document.createElement("div");
+        row.className = "picker-row";
+        const cntTxt = lt.tasks?.length ? ` (${lt.tasks.length} tareas)` : "";
+        row.innerHTML = `<span style="color:${androidIntToHex(lt.color ?? -14326577)};">${ICON_MAP[lt.icon] || "☰"}</span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(lt.name)}${escapeHtml(cntTxt)}</span>
+          <button class="btn primary" style="padding:3px 8px;font-size:12px;">Crear</button>
+          <button class="btn" style="padding:3px 8px;font-size:12px;" title="Eliminar plantilla">✕</button>`;
+        const [useBtn, delBtn] = row.querySelectorAll("button");
+        useBtn.onclick = () => { instantiateListTemplate(lt.id); closeModal("templatesModalBackdrop"); };
+        delBtn.onclick = () => { deleteListTemplate(lt.id); openTemplatesModal(); };
+        ltWrap.appendChild(row);
+      });
+    }
+  }
   const wrap = document.getElementById("templatesList");
   if (!wrap) return;
   wrap.innerHTML = "";
@@ -822,5 +846,91 @@ function deleteTemplate(templateId) {
   if (!tp) return;
   tp.deleted = true;
   touchEntity(tp);
+  saveState();
+}
+
+// ---- Plantillas de listas ----
+function saveEditingListAsTemplate() {
+  if (!editingListId) return;
+  const lst = state.lists.find(l => l.id === editingListId && !l.deleted);
+  if (!lst) return;
+  const t = nowMs();
+  if (!Array.isArray(state.listTemplates)) state.listTemplates = [];
+  const openTasks = state.tasks.filter(tk => !tk.deleted && tk.listId === lst.id && tk.completedAt == null)
+    .sort((a, b) => (a.position || 0) - (b.position || 0));
+  const tasks = openTasks.map(tk => ({
+    title: tk.title,
+    note: tk.note || "",
+    important: !!tk.important,
+    priority: tk.priority ?? 0,
+    repeatRule: tk.repeatRule ?? null,
+    repeatFromCompletion: !!tk.repeatFromCompletion,
+    steps: state.steps.filter(s => !s.deleted && s.taskId === tk.id).sort((a, b) => (a.position || 0) - (b.position || 0)).map(s => s.title),
+  }));
+  state.listTemplates.push({
+    id: uid(),
+    name: lst.name,
+    color: lst.color ?? hexToAndroidInt("#265396"),
+    icon: lst.icon || "list",
+    tasks,
+    updatedAt: t,
+    hlc: hlcTick(),
+    deleted: false,
+  });
+  saveState();
+  closeModal("listModalBackdrop");
+  showToast(`Plantilla de lista «${lst.name}» guardada (${tasks.length} tareas)`);
+}
+function instantiateListTemplate(templateId) {
+  const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);
+  if (!lt) return;
+  const t = nowMs();
+  const listId = uid();
+  state.lists.push({
+    id: listId,
+    name: lt.name,
+    color: lt.color ?? hexToAndroidInt("#265396"),
+    icon: lt.icon || "list",
+    groupId: null,
+    position: t,
+    updatedAt: t,
+    hlc: hlcTick(),
+    deleted: false,
+  });
+  (lt.tasks || []).forEach((tk, idx) => {
+    const taskId = uid();
+    state.tasks.push({
+      id: taskId,
+      listId,
+      title: tk.title,
+      note: tk.note || "",
+      dueDate: null,
+      reminderAt: null,
+      important: !!tk.important,
+      priority: tk.priority ?? 0,
+      myDay: null,
+      repeatRule: tk.repeatRule ?? null,
+      repeatFromCompletion: !!tk.repeatFromCompletion,
+      repeatSourceId: null,
+      completedAt: null,
+      position: t + idx,
+      updatedAt: t,
+      hlc: hlcTick(),
+      deleted: false,
+    });
+    (tk.steps || []).forEach((stTitle, sIdx) => {
+      state.steps.push({ id: uid(), taskId, title: stTitle, done: false, position: t + sIdx, updatedAt: t, hlc: hlcTick(), deleted: false });
+    });
+  });
+  currentSource = listId;
+  saveState();
+  renderAll();
+  showToast(`Lista «${lt.name}» creada desde plantilla`);
+}
+function deleteListTemplate(templateId) {
+  const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);
+  if (!lt) return;
+  lt.deleted = true;
+  touchEntity(lt);
   saveState();
 }

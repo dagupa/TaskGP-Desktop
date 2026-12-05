@@ -200,3 +200,7 @@ saveTaskAsTemplate
 openTemplatesModal
 instantiateTemplate
 deleteTemplate
+activeListTemplates
+saveEditingListAsTemplate
+instantiateListTemplate
+deleteListTemplate

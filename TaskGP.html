@@ -572,6 +572,7 @@
       </div>
       <div class="btn-row" style="margin-top:6px;">
         <button class="btn danger" id="deleteListBtn" style="display:none" onclick="deleteEditingList()">Eliminar</button>
+        <button class="btn" id="saveListTplBtn" style="display:none" onclick="saveEditingListAsTemplate()">📋 Plantilla</button>
         <button class="btn" onclick="closeModal('listModalBackdrop')">Cancelar</button>
         <button class="btn primary" onclick="saveListModal()">Guardar</button>
       </div>
@@ -805,9 +806,12 @@
 
   <!-- Modal Plantillas -->
   <div class="modal-backdrop" id="templatesModalBackdrop">
-    <div class="modal" style="max-width:460px">
-      <h3>📋 Plantillas de tareas</h3>
-      <div id="templatesList" class="picker-list" style="max-height:320px;"></div>
+    <div class="modal" style="max-width:480px">
+      <h3>📋 Plantillas</h3>
+      <span class="field-label">Plantillas de listas</span>
+      <div id="listTemplatesList" class="picker-list" style="max-height:170px;"></div>
+      <span class="field-label">Plantillas de tareas</span>
+      <div id="templatesList" class="picker-list" style="max-height:170px;"></div>
       <div class="btn-row" style="margin-top:6px;">
         <button class="btn primary" onclick="closeModal('templatesModalBackdrop')">Cerrar</button>
       </div>
@@ -837,23 +841,22 @@
         </div>
       </div>
       <div class="help-sec" style="background:var(--surface-2,rgba(128,128,128,.08));padding:12px;border-radius:12px">
-        <h4>☀️ 1. Vistas inteligentes, Tareas y vistas guardadas</h4>
-        <p>• Mi día: tareas de hoy, las que vencen hoy y «Tareas vencidas».
-• Importante, Planeado, Tareas (bandeja de entrada fijada bajo Planeado) y Todas.
-• Vistas guardadas: pulsa el icono de embudo junto al buscador para filtrar o crear vistas personalizadas (lista, etiqueta, prioridad, fecha).</p>
+        <h4>☀️ 1. Vistas inteligentes, calendario, tablero y filtros</h4>
+        <p>• Mi día: tareas de hoy, vencidas y botón «✨ Sugerencias» para planificar tu jornada en un clic.
+• Vistas y filtros rápidos: alterna entre Lista, Calendario mensual (arrastra tareas entre días) y Tablero Kanban por prioridad, y combina los chips rápidos (Pendientes, Hoy, Vencidas, Alta prioridad, Con adjuntos, Sin fecha).
+• Importante, Planeado, Tareas (bandeja de entrada) y Vistas guardadas (embudo junto al buscador).</p>
       </div>
       <div class="help-sec" style="background:var(--surface-2,rgba(128,128,128,.08));padding:12px;border-radius:12px">
-        <h4>📋 2. Grupos, listas, etiquetas y prioridades</h4>
-        <p>• Pie de página: usa Tarea (crea una tarea rápida en «Tareas» y abre su detalle), Lista o Grupo (17 colores o RGB y 44 iconos).
-• Grupos y listas: los grupos permanecen plegados hasta que los seleccionas; arrastra tanto grupos como listas para reordenarlos y pulsa ✎ para editar/mover de grupo.
-• Etiquetas (#): pulsa el icono de etiqueta junto al buscador para filtrar, crear o editar etiquetas con color personalizado.
-• Prioridad: asigna prioridad (Baja, Media, Alta) y ordena tus listas por prioridad, fecha, importancia o alfabético.</p>
+        <h4>📋 2. Grupos, listas, plantillas, etiquetas y lote</h4>
+        <p>• Pie lateral: crea Tarea, Lista, Grupo o abre «📋 Plantillas» (de listas y de tareas, sincronizables con Android). Guarda una lista como plantilla desde su botón ✎ o una tarea desde su detalle.
+• Grupos y listas: arrastra para reordenar; arrastra tareas sobre una lista, Mi día o Importante para moverlas.
+• Etiquetas (#) y Selección múltiple («☐ Seleccionar»): filtra por etiqueta o marca varias tareas para completarlas, moverlas, cambiar prioridad o eliminarlas en lote.</p>
       </div>
       <div class="help-sec" style="background:var(--surface-2,rgba(128,128,128,.08));padding:12px;border-radius:12px">
-        <h4>🎤 3. Voz, tareas, pasos y adjuntos</h4>
-        <p>• Pulsa 🎤 junto al campo de nueva tarea o en «Nota» para dictar por voz.
-• Completa tareas (con sonido y «Deshacer»), arrástralas en Orden manual o muévelas de lista.
-• Añade pasos (+ / ✕), notas, archivos e imágenes (o fotos con la cámara).</p>
+        <h4>🎤 3. Lenguaje natural, voz, enfoque y Markdown</h4>
+        <p>• Lenguaje natural y voz (🎤): escribe «Llamar mañana a las 17:00 importante cada semana» o dicta tareas y notas por voz.
+• Modo enfoque (⏱ Enfoque): inicia un temporizador Pomodoro (25 min trabajo / 5 min descanso) desde el detalle de cualquier tarea.
+• Notas con Markdown ligero («👁 Vista previa»): enlaces clicables, **negrita**, `código` y listas. Arrastra archivos sobre el panel de detalle para adjuntarlos o haz fotos con la cámara.</p>
       </div>
       <div class="help-sec" style="background:var(--surface-2,rgba(128,128,128,.08));padding:12px;border-radius:12px">
         <h4>⏰ 4. Recordatorios con antelación y repetición avanzada</h4>
@@ -863,8 +866,9 @@
 • Añade eventos a Google Calendar con un clic.</p>
       </div>
       <div class="help-sec" style="background:var(--surface-2,rgba(128,128,128,.08));padding:12px;border-radius:12px">
-        <h4>⚙ 5. Configuración, Syncthing e Importar</h4>
-        <p>• Pulsa ⚙ Config en el pie para acceder a Apariencia y sonido, Recordatorios y Sincronización y copias (elegir carpeta Syncthing, sincronizar, recuperación completa, exportar JSON e importar desde Microsoft To Do o Android).</p>
+        <h4>⚙ 5. Atajos, configuración, Syncthing y copias</h4>
+        <p>• Atajos: Ctrl+K (paleta de comandos), N (nueva tarea), / (buscar), S (sincronizar) y Esc (cerrar/cancelar).
+• Pulsa ⚙ Config para tema, Modo compacto, Estadísticas, Resumen diario, Syncthing (carpeta e indicador de estado en el pie), Copia ZIP compatible con Android e Importar.</p>
       </div>
       <button class="btn primary" onclick="closeModal('helpModal')">Entendido</button>
     </div>
@@ -1143,7 +1147,7 @@ const STORAGE_KEY = "taskgp_web_v1";
 const TASKGP_DB_NAME = "taskgp_db";
 const TASKGP_DB_VERSION = 3;
 const TASKGP_CHANNEL_NAME = "taskgp";
-const META_KEYS = ["deviceId", "theme", "soundEnabled", "clickSoundEnabled", "digestEnabled", "digestTime", "hlcLastMs", "hlcLastCnt", "syncMeta", "templates", "compactMode", "pomodoroStats"];
+const META_KEYS = ["deviceId", "theme", "soundEnabled", "clickSoundEnabled", "digestEnabled", "digestTime", "hlcLastMs", "hlcLastCnt", "syncMeta", "templates", "listTemplates", "compactMode", "pomodoroStats"];
 
 function _upgradeStoreItems(tx, storeName, transform) {
   const store = tx.objectStore(storeName);
@@ -1284,6 +1288,7 @@ function createDefaultState() {
     taskTags: [],
     savedViews: [],
     templates: [],
+    listTemplates: [],
     compactMode: false,
     pomodoroStats: { date: "", count: 0 }
   };
@@ -1299,6 +1304,7 @@ function normalizeLoadedState(parsed) {
     hlc: g.hlc || ""
   }));
   out.templates = Array.isArray(out.templates) ? out.templates : [];
+  out.listTemplates = Array.isArray(out.listTemplates) ? out.listTemplates : [];
   out.compactMode = !!out.compactMode;
   out.pomodoroStats = (out.pomodoroStats && typeof out.pomodoroStats === "object") ? out.pomodoroStats : { date: "", count: 0 };
   out.lists = (Array.isArray(out.lists) ? out.lists : []).map(l => ({ ...l, hlc: l.hlc || "" }));
@@ -1801,6 +1807,7 @@ function activeTasks() { return state.tasks.filter(t => !t.deleted); }
 function activeTags() { return (state.tags || []).filter(t => !t.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
 function activeSavedViews() { return (state.savedViews || []).filter(v => !v.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
 function activeTemplates() { return (state.templates || []).filter(tp => !tp.deleted).sort((a, b) => a.title.localeCompare(b.title)); }
+function activeListTemplates() { return (state.listTemplates || []).filter(lt => !lt.deleted).sort((a, b) => a.name.localeCompare(b.name)); }
 function getTagIdsForTask(taskId) {
   return (state.taskTags || []).filter(tt => !tt.deleted && tt.taskId === taskId).map(tt => tt.tagId);
 }
@@ -3207,6 +3214,7 @@ function encodeSnapshot({
   taskTags = [],
   savedViews = [],
   templates = [],
+  listTemplates = [],
   exportedAt = Date.now(),
   incremental = false,
   sinceMillis = 0,
@@ -3328,6 +3336,18 @@ function encodeSnapshot({
       deleted: !!tp.deleted,
     }));
   }
+  if (listTemplates.length > 0) {
+    root.listTemplates = listTemplates.map(lt => ({
+      id: lt.id,
+      name: lt.name,
+      color: lt.color ?? -14326577,
+      icon: lt.icon || "list",
+      tasks: Array.isArray(lt.tasks) ? lt.tasks : [],
+      updatedAt: lt.updatedAt,
+      hlc: lt.hlc || "",
+      deleted: !!lt.deleted,
+    }));
+  }
   return JSON.stringify(root, null, 2);
 }
 
@@ -3440,6 +3460,16 @@ function decodeSnapshot(jsonText) {
       hlc: o.hlc || "",
       deleted: !!o.deleted,
     })),
+    listTemplates: (root.listTemplates || []).map(o => ({
+      id: o.id,
+      name: o.name,
+      color: o.color ?? -14326577,
+      icon: o.icon || "list",
+      tasks: Array.isArray(o.tasks) ? o.tasks : [],
+      updatedAt: o.updatedAt,
+      hlc: o.hlc || "",
+      deleted: !!o.deleted,
+    })),
   };
 }
 
@@ -3471,6 +3501,7 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
   stateObj.taskTags = stateObj.taskTags || [];
   stateObj.savedViews = stateObj.savedViews || [];
   stateObj.templates = stateObj.templates || [];
+  stateObj.listTemplates = stateObj.listTemplates || [];
 
   let mergedLists = 0, mergedTasks = 0, mergedSteps = 0, mergedAttachments = 0;
   const deletedAttachmentCandidates = [];
@@ -3508,6 +3539,7 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
   mergeById(stateObj.tags, snapshot.tags);
   mergeById(stateObj.savedViews, snapshot.savedViews);
   mergeById(stateObj.templates, snapshot.templates || []);
+  mergeById(stateObj.listTemplates, snapshot.listTemplates || []);
 
   const ttMap = new Map(stateObj.taskTags.map((it, i) => [`${it.taskId}\u0000${it.tagId}`, i]));
   for (const remote of snapshot.taskTags) {
@@ -3542,6 +3574,7 @@ function purgeConfirmedTombstones(stateObj, lastFullExportAt, cutoffMillis) {
   stateObj.taskTags = (stateObj.taskTags || []).filter(keep);
   stateObj.savedViews = (stateObj.savedViews || []).filter(keep);
   stateObj.templates = (stateObj.templates || []).filter(keep);
+  stateObj.listTemplates = (stateObj.listTemplates || []).filter(keep);
   return purged;
 }
 
@@ -3782,6 +3815,7 @@ async function syncWithStore({
       taskTags: stateObj.taskTags || [],
       savedViews: stateObj.savedViews || [],
       templates: stateObj.templates || [],
+      listTemplates: stateObj.listTemplates || [],
       exportedAt: exportTs,
       stale: exportStale,
     }));
@@ -3801,6 +3835,7 @@ async function syncWithStore({
       taskTags: (stateObj.taskTags || []).filter(x => x.updatedAt > since),
       savedViews: (stateObj.savedViews || []).filter(x => x.updatedAt > since),
       templates: (stateObj.templates || []).filter(x => x.updatedAt > since),
+      listTemplates: (stateObj.listTemplates || []).filter(x => x.updatedAt > since),
       exportedAt: exportTs,
       incremental: true,
       sinceMillis: since,
@@ -4632,6 +4667,8 @@ function openListModal(lst = null) {
   document.getElementById("listModalTitle").textContent = lst ? "Editar lista" : "Nueva lista";
   document.getElementById("listNameInput").value = lst ? lst.name : "";
   document.getElementById("deleteListBtn").style.display = lst ? "inline-block" : "none";
+  const tplListBtn = document.getElementById("saveListTplBtn");
+  if (tplListBtn) tplListBtn.style.display = lst ? "inline-block" : "none";
   modalColor = lst ? androidIntToHex(lst.color) : PRESET_COLORS[0];
   modalIcon = lst ? (lst.icon || "list") : "list";
   const groups = activeListGroups();
@@ -5187,6 +5224,28 @@ function saveTaskAsTemplate(taskId) {
   showToast(`Plantilla «${tk.title}» guardada`);
 }
 function openTemplatesModal() {
+  const ltWrap = document.getElementById("listTemplatesList");
+  if (ltWrap) {
+    ltWrap.innerHTML = "";
+    const ltList = activeListTemplates();
+    if (!ltList.length) {
+      ltWrap.innerHTML = `<p style="font-size:13px;color:var(--muted);margin:4px 0;">No hay plantillas de listas. Edita una lista (✎) y pulsa «📋 Plantilla».</p>`;
+    } else {
+      ltList.forEach(lt => {
+        const row = document.createElement("div");
+        row.className = "picker-row";
+        const cntTxt = lt.tasks?.length ? ` (${lt.tasks.length} tareas)` : "";
+        row.innerHTML = `<span style="color:${androidIntToHex(lt.color ?? -14326577)};">${ICON_MAP[lt.icon] || "☰"}</span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(lt.name)}${escapeHtml(cntTxt)}</span>
+          <button class="btn primary" style="padding:3px 8px;font-size:12px;">Crear</button>
+          <button class="btn" style="padding:3px 8px;font-size:12px;" title="Eliminar plantilla">✕</button>`;
+        const [useBtn, delBtn] = row.querySelectorAll("button");
+        useBtn.onclick = () => { instantiateListTemplate(lt.id); closeModal("templatesModalBackdrop"); };
+        delBtn.onclick = () => { deleteListTemplate(lt.id); openTemplatesModal(); };
+        ltWrap.appendChild(row);
+      });
+    }
+  }
   const wrap = document.getElementById("templatesList");
   if (!wrap) return;
   wrap.innerHTML = "";
@@ -5249,6 +5308,92 @@ function deleteTemplate(templateId) {
   if (!tp) return;
   tp.deleted = true;
   touchEntity(tp);
+  saveState();
+}
+
+// ---- Plantillas de listas ----
+function saveEditingListAsTemplate() {
+  if (!editingListId) return;
+  const lst = state.lists.find(l => l.id === editingListId && !l.deleted);
+  if (!lst) return;
+  const t = nowMs();
+  if (!Array.isArray(state.listTemplates)) state.listTemplates = [];
+  const openTasks = state.tasks.filter(tk => !tk.deleted && tk.listId === lst.id && tk.completedAt == null)
+    .sort((a, b) => (a.position || 0) - (b.position || 0));
+  const tasks = openTasks.map(tk => ({
+    title: tk.title,
+    note: tk.note || "",
+    important: !!tk.important,
+    priority: tk.priority ?? 0,
+    repeatRule: tk.repeatRule ?? null,
+    repeatFromCompletion: !!tk.repeatFromCompletion,
+    steps: state.steps.filter(s => !s.deleted && s.taskId === tk.id).sort((a, b) => (a.position || 0) - (b.position || 0)).map(s => s.title),
+  }));
+  state.listTemplates.push({
+    id: uid(),
+    name: lst.name,
+    color: lst.color ?? hexToAndroidInt("#265396"),
+    icon: lst.icon || "list",
+    tasks,
+    updatedAt: t,
+    hlc: hlcTick(),
+    deleted: false,
+  });
+  saveState();
+  closeModal("listModalBackdrop");
+  showToast(`Plantilla de lista «${lst.name}» guardada (${tasks.length} tareas)`);
+}
+function instantiateListTemplate(templateId) {
+  const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);
+  if (!lt) return;
+  const t = nowMs();
+  const listId = uid();
+  state.lists.push({
+    id: listId,
+    name: lt.name,
+    color: lt.color ?? hexToAndroidInt("#265396"),
+    icon: lt.icon || "list",
+    groupId: null,
+    position: t,
+    updatedAt: t,
+    hlc: hlcTick(),
+    deleted: false,
+  });
+  (lt.tasks || []).forEach((tk, idx) => {
+    const taskId = uid();
+    state.tasks.push({
+      id: taskId,
+      listId,
+      title: tk.title,
+      note: tk.note || "",
+      dueDate: null,
+      reminderAt: null,
+      important: !!tk.important,
+      priority: tk.priority ?? 0,
+      myDay: null,
+      repeatRule: tk.repeatRule ?? null,
+      repeatFromCompletion: !!tk.repeatFromCompletion,
+      repeatSourceId: null,
+      completedAt: null,
+      position: t + idx,
+      updatedAt: t,
+      hlc: hlcTick(),
+      deleted: false,
+    });
+    (tk.steps || []).forEach((stTitle, sIdx) => {
+      state.steps.push({ id: uid(), taskId, title: stTitle, done: false, position: t + sIdx, updatedAt: t, hlc: hlcTick(), deleted: false });
+    });
+  });
+  currentSource = listId;
+  saveState();
+  renderAll();
+  showToast(`Lista «${lt.name}» creada desde plantilla`);
+}
+function deleteListTemplate(templateId) {
+  const lt = (state.listTemplates || []).find(x => x.id === templateId && !x.deleted);
+  if (!lt) return;
+  lt.deleted = true;
+  touchEntity(lt);
   saveState();
 }
 

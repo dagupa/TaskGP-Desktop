@@ -378,3 +378,36 @@ test("templates sync across full and incremental snapshots and purge tombstones"
   await a.sync(true);
   assert.equal(a.state.templates.length, 0);
 });
+
+test("listTemplates sync across full and incremental snapshots and purge tombstones", async () => {
+  const folder = new InMemoryFolder();
+  const clock = { now: BASE };
+  const a = makeDevice("A", clock, folder);
+  const b = makeDevice("B", clock, folder);
+
+  a.state.listTemplates = [
+    {
+      id: "lt1", name: "Onboarding", color: -14326577, icon: "work",
+      tasks: [{ title: "Pedir accesos", note: "", important: true, priority: 3, repeatRule: null, repeatFromCompletion: false, steps: ["VPN", "Correo"] }],
+      updatedAt: clock.now, hlc: hlc.HlcClockEngine.format(clock.now, 0, "devA"), deleted: false,
+    },
+  ];
+  await a.sync();
+  await b.sync();
+  assert.equal(b.state.listTemplates.length, 1);
+  assert.equal(b.state.listTemplates[0].tasks[0].title, "Pedir accesos");
+
+  clock.now += HOUR;
+  a.state.listTemplates[0].deleted = true;
+  a.state.listTemplates[0].updatedAt = clock.now;
+  a.state.listTemplates[0].hlc = hlc.HlcClockEngine.format(clock.now, 0, "devA");
+  const incRes = await a.sync();
+  assert.equal(incRes.incremental, true);
+  clock.now += HOUR;
+  await b.sync();
+  assert.equal(b.state.listTemplates[0].deleted, true);
+
+  clock.now += 31 * DAY;
+  await a.sync(true);
+  assert.equal(a.state.listTemplates.length, 0);
+});

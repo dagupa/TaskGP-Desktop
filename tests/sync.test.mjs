@@ -411,3 +411,14 @@ test("listTemplates sync across full and incremental snapshots and purge tombsto
   await a.sync(true);
   assert.equal(a.state.listTemplates.length, 0);
 });
+
+test("estimatedMinutes and timeSpentMinutes sync in v2 snapshots", () => {
+  const json = syncCore.encodeSnapshot({
+    deviceId: "dev1",
+    tasks: [{ id: "t1", listId: "l1", title: "Estudio", estimatedMinutes: 60, timeSpentMinutes: 25, updatedAt: 100, hlc: "0000000000100-0000-dev1", deleted: false }],
+    exportedAt: 200,
+  });
+  const dec = syncCore.decodeSnapshot(json);
+  assert.equal(dec.tasks[0].estimatedMinutes, 60);
+  assert.equal(dec.tasks[0].timeSpentMinutes, 25);
+});

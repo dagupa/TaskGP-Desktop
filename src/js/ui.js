@@ -636,6 +636,7 @@ function renderCommandPalette() {
     { icon: "🔄", label: "Sincronizar con Syncthing", run: () => syncSyncthing() },
     { icon: "📊", label: "Ver estadísticas", run: () => openStatsModal() },
     { icon: "📋", label: "Abrir plantillas", run: () => openTemplatesModal() },
+    { icon: "🗓", label: "Revisión semanal guiada", run: () => openWeeklyReview() },
     { icon: "⚙", label: "Abrir configuración", run: () => openSettingsModal() },
     { icon: "🌓", label: "Alternar modo claro / oscuro", run: () => changeTheme(document.body.classList.contains("dark") ? "light" : "dark") },
   ];
@@ -726,7 +727,13 @@ function _tickPomodoro() {
     const tStr = todayStr();
     const prev = state.pomodoroStats?.date === tStr ? (state.pomodoroStats.count || 0) : 0;
     state.pomodoroStats = { date: tStr, count: prev + 1 };
+    const tk = state.tasks.find(x => x.id === pomodoroState.taskId && !x.deleted);
+    if (tk) {
+      tk.timeSpentMinutes = (tk.timeSpentMinutes || 0) + 25;
+      touchEntity(tk);
+    }
     saveState();
+    renderAll();
     if ("Notification" in window && Notification.permission === "granted") {
       new Notification("TaskGP — Enfoque completado", { body: "¡Hora de un descanso de 5 minutos!" });
     } else {
@@ -1088,4 +1095,243 @@ function deleteListTemplate(templateId) {
   lt.deleted = true;
   touchEntity(lt);
   saveState();
+}
+
+function openWeeklyReview() {
+  let step = 0;
+  const LAST_KEY = "taskgp_last_weekly_review";
+  const bodyEl = document.getElementById("weeklyReviewBody");
+  const progEl = document.getElementById("weeklyReviewProgress");
+  const headerEl = document.getElementById("weeklyReviewStepHeader");
+  const footerEl = document.getElementById("weeklyReviewFooter");
+  const badgeEl = document.getElementById("weeklyReviewLastBadge");
+  if (!bodyEl || !progEl || !headerEl || !footerEl) return;
+
+  const stepTitles = [
+    "1. Vaciar bandeja de entrada y revisar vencidas",
+    "2. Próxima semana (+7 días) y listas sin acción",
+    "3. Revisar «Algún día» y tareas sin fecha",
+    "4. Resumen de la semana y cierre",
+  ];
+
+  const makeChip = (label, onClick, isPrimary = false) => {
+    const b = document.createElement("button");
+    b.className = isPrimary ? "btn primary" : "chip";
+    b.textContent = label;
+    b.onclick = onClick;
+    return b;
+  };
+
+  const renderTaskReviewRow = (task, lists, opts = {}) => {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);";
+    const top = document.createElement("div");
+    top.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+    const lst = lists.find(l => l.id === task.listId);
+    const dueTxt = task.dueDate != null ? ` · 📅 ${epochDayToStr(task.dueDate)}` : "";
+    const titleSpan = document.createElement("span");
+    titleSpan.style.cssText = "font-size:13px;font-weight:500;flex:1;";
+    titleSpan.textContent = task.title;
+    const metaSpan = document.createElement("span");
+    metaSpan.style.cssText = "font-size:11px;color:var(--muted);";
+    metaSpan.textContent = `${lst ? lst.name : "Lista"}${dueTxt}`;
+    top.appendChild(titleSpan);
+    top.appendChild(metaSpan);
+    row.appendChild(top);
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;align-items:center;";
+    actions.appendChild(makeChip("✓ Completar", () => {
+      toggleTaskDone(task.id);
+      renderStep();
+    }));
+    if (task.myDay !== todayStr()) {
+      actions.appendChild(makeChip("☀ Mi día", () => {
+        task.myDay = todayStr();
+        touchEntity(task); saveState(); renderAll(); renderStep();
+      }));
+    }
+    actions.appendChild(makeChip("Hoy", () => {
+      setDueOffset(task.id, 0);
+      renderStep();
+    }));
+    actions.appendChild(makeChip("+7d", () => {
+      setDueOffset(task.id, 7);
+      renderStep();
+    }));
+    if (opts.showMove !== false) {
+      const sel = document.createElement("select");
+      sel.style.cssText = "padding:3px 6px;font-size:11px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);";
+      lists.forEach(l => {
+        const opt = document.createElement("option");
+        opt.value = l.id;
+        opt.textContent = `📁 ${l.name}`;
+        if (l.id === task.listId) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.onchange = () => {
+        if (sel.value !== task.listId) {
+          task.listId = sel.value;
+          touchEntity(task); saveState(); renderAll(); renderStep();
+        }
+      };
+      actions.appendChild(sel);
+    }
+    actions.appendChild(makeChip("Abrir", () => {
+      selectedTaskId = task.id;
+      currentSource = task.listId;
+      closeModal("weeklyReviewModal");
+      renderAll();
+    }));
+    actions.appendChild(makeChip("✕", () => {
+      deleteTaskWithUndo(task.id);
+      renderStep();
+    }));
+    row.appendChild(actions);
+    return row;
+  };
+
+  const renderStep = () => {
+    const lists = activeLists();
+    const tasks = activeTasks();
+    const openTasks = tasks.filter(t => t.completedAt == null);
+    const tStr = todayStr();
+    const todayEpoch = strToEpochDay(tStr);
+    const lastRev = localStorage.getItem(LAST_KEY);
+    if (badgeEl) badgeEl.textContent = lastRev ? `Última: ${lastRev}` : "Primera revisión";
+
+    progEl.innerHTML = stepTitles.map((_, i) =>
+      `<div style="flex:1;height:4px;border-radius:2px;background:${i <= step ? "var(--primary)" : "var(--border)"};"></div>`
+    ).join("");
+    headerEl.textContent = stepTitles[step];
+    bodyEl.innerHTML = "";
+
+    if (step === 0) {
+      const inboxList = lists.find(l => l.name.trim().toLowerCase() === "tareas") || lists.find(l => l.id === "default_list");
+      const inboxTasks = inboxList ? openTasks.filter(t => t.listId === inboxList.id) : [];
+      const overdueTasks = openTasks.filter(t => t.dueDate != null && t.dueDate < todayEpoch && (!inboxList || t.listId !== inboxList.id));
+      const combined = [...overdueTasks, ...inboxTasks];
+
+      const desc = document.createElement("p");
+      desc.style.cssText = "font-size:12px;color:var(--muted);margin:0;";
+      desc.textContent = `Tienes ${overdueTasks.length} vencida(s) y ${inboxTasks.length} en la bandeja de entrada (${inboxList ? inboxList.name : "Tareas"}). Procesa, mueve o reprograma lo pendiente.`;
+      bodyEl.appendChild(desc);
+
+      if (!combined.length) {
+        const ok = document.createElement("div");
+        ok.style.cssText = "padding:16px;text-align:center;color:var(--muted);font-size:13px;";
+        ok.textContent = "✨ Bandeja vacía y sin tareas vencidas.";
+        bodyEl.appendChild(ok);
+      } else {
+        combined.forEach(t => bodyEl.appendChild(renderTaskReviewRow(t, lists)));
+      }
+    } else if (step === 1) {
+      const nextWeek = openTasks
+        .filter(t => t.dueDate != null && t.dueDate >= todayEpoch && t.dueDate <= todayEpoch + 7)
+        .sort((a, b) => a.dueDate - b.dueDate);
+      const emptyLists = lists.filter(l => {
+        const n = l.name.trim().toLowerCase();
+        if (n === "referencia" || n === "checklist") return false;
+        return openTasks.every(t => t.listId !== l.id);
+      });
+
+      const sub1 = document.createElement("span");
+      sub1.className = "field-label";
+      sub1.textContent = `Próximos 7 días (${nextWeek.length})`;
+      bodyEl.appendChild(sub1);
+      if (!nextWeek.length) {
+        const p = document.createElement("p");
+        p.style.cssText = "font-size:12px;color:var(--muted);margin:0 0 6px;";
+        p.textContent = "Sin tareas programadas para los próximos 7 días.";
+        bodyEl.appendChild(p);
+      } else {
+        nextWeek.forEach(t => bodyEl.appendChild(renderTaskReviewRow(t, lists)));
+      }
+
+      const sub2 = document.createElement("span");
+      sub2.className = "field-label";
+      sub2.style.marginTop = "8px";
+      sub2.textContent = `Listas sin tareas pendientes (${emptyLists.length})`;
+      bodyEl.appendChild(sub2);
+      if (!emptyLists.length) {
+        const p = document.createElement("p");
+        p.style.cssText = "font-size:12px;color:var(--muted);margin:0;";
+        p.textContent = "Todas tus listas activas tienen al menos una tarea pendiente.";
+        bodyEl.appendChild(p);
+      } else {
+        emptyLists.forEach(l => {
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--border);border-radius:8px;";
+          row.innerHTML = `<span style="font-size:13px;">${ICON_MAP[l.icon] || "☰"} ${escapeHtml(l.name)}</span>`;
+          row.appendChild(makeChip("Ir a lista", () => {
+            currentSource = l.id;
+            closeModal("weeklyReviewModal");
+            renderAll();
+          }));
+          bodyEl.appendChild(row);
+        });
+      }
+    } else if (step === 2) {
+      const somedayLists = lists.filter(l => {
+        const n = l.name.trim().toLowerCase();
+        return n.includes("algún día") || n.includes("algun dia") || n.includes("someday");
+      });
+      const somedayIds = new Set(somedayLists.map(l => l.id));
+      const candidates = somedayIds.size
+        ? openTasks.filter(t => somedayIds.has(t.listId))
+        : openTasks.filter(t => t.dueDate == null && t.myDay !== tStr).slice(0, 30);
+
+      const desc = document.createElement("p");
+      desc.style.cssText = "font-size:12px;color:var(--muted);margin:0;";
+      desc.textContent = somedayIds.size
+        ? `Tareas en «${somedayLists.map(l => l.name).join(", ")}» (${candidates.length}). Activa las que quieras abordar esta semana o descarta las que ya no apliquen.`
+        : `Tareas sin fecha ni asignadas a Mi día (${candidates.length}).`;
+      bodyEl.appendChild(desc);
+
+      if (!candidates.length) {
+        const ok = document.createElement("div");
+        ok.style.cssText = "padding:16px;text-align:center;color:var(--muted);font-size:13px;";
+        ok.textContent = "No hay tareas pendientes en esta sección.";
+        bodyEl.appendChild(ok);
+      } else {
+        candidates.forEach(t => bodyEl.appendChild(renderTaskReviewRow(t, lists)));
+      }
+    } else {
+      const weekAgoMs = Date.now() - 7 * 86400000;
+      const doneWeek = tasks.filter(t => t.completedAt != null && t.completedAt >= weekAgoMs);
+      const minsWeek = doneWeek.reduce((acc, t) => acc + (t.timeSpentMinutes || 0), 0);
+      const overdueLeft = openTasks.filter(t => t.dueDate != null && t.dueDate < todayEpoch).length;
+
+      bodyEl.innerHTML = `
+        <div class="stat-grid">
+          <div class="stat-card"><div class="stat-num">${doneWeek.length}</div><div class="stat-lbl">Completadas (7 días)</div></div>
+          <div class="stat-card"><div class="stat-num">${minsWeek}m</div><div class="stat-lbl">Tiempo dedicado (7 días)</div></div>
+          <div class="stat-card"><div class="stat-num">${openTasks.length}</div><div class="stat-lbl">Pendientes totales</div></div>
+          <div class="stat-card"><div class="stat-num">${overdueLeft}</div><div class="stat-lbl">Vencidas restantes</div></div>
+        </div>
+        <p style="font-size:13px;color:var(--muted);margin:8px 0 0;">
+          Pulsa <b>Finalizar revisión</b> para registrar que has completado la revisión semanal de hoy.
+        </p>
+      `;
+    }
+
+    footerEl.innerHTML = "";
+    const closeBtn = makeChip("Cerrar", () => closeModal("weeklyReviewModal"));
+    footerEl.appendChild(closeBtn);
+    if (step > 0) {
+      footerEl.appendChild(makeChip("← Anterior", () => { step--; renderStep(); }));
+    }
+    if (step < stepTitles.length - 1) {
+      footerEl.appendChild(makeChip("Siguiente →", () => { step++; renderStep(); }, true));
+    } else {
+      footerEl.appendChild(makeChip("✓ Finalizar revisión", () => {
+        localStorage.setItem(LAST_KEY, todayStr());
+        closeModal("weeklyReviewModal");
+        showToast("¡Revisión semanal completada!");
+      }, true));
+    }
+  };
+
+  renderStep();
+  openModal("weeklyReviewModal");
 }

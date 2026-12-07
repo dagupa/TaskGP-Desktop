@@ -208,6 +208,8 @@ renameTemplate
 renameListTemplate
 openTemplatesForTask
 openTemplatesForCurrentList
+openWeeklyReview
 applyTaskTemplateToTask
 applyListTemplateToList
 playFocusAlarm
+setTaskEstimate

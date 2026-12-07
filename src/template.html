@@ -116,6 +116,13 @@
           </button>
           <button
             class="btn"
+            onclick="openWeeklyReview()"
+            title="Revisión semanal guiada"
+          >
+            🗓 Revisión
+          </button>
+          <button
+            class="btn"
             onclick="openCommandPalette()"
             title="Paleta de comandos (Ctrl+K)"
           >
@@ -836,6 +843,23 @@
             Cerrar
           </button>
         </div>
+      </div>
+    </div>
+
+    <!-- Modal Revisión Semanal -->
+    <div class="modal-backdrop" id="weeklyReviewModal">
+      <div class="modal" style="max-width: 640px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <h3 style="margin:0">🗓 Revisión semanal guiada</h3>
+          <span id="weeklyReviewLastBadge" style="font-size:11px;color:var(--muted);"></span>
+        </div>
+        <div id="weeklyReviewProgress" style="display:flex;gap:4px;"></div>
+        <div id="weeklyReviewStepHeader" style="font-size:13px;font-weight:600;"></div>
+        <div
+          id="weeklyReviewBody"
+          style="display:flex;flex-direction:column;gap:8px;max-height:56vh;overflow-y:auto;"
+        ></div>
+        <div class="btn-row" id="weeklyReviewFooter"></div>
       </div>
     </div>
 

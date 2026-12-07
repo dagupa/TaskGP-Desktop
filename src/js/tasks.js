@@ -38,6 +38,8 @@ function addTask() {
     repeatRule: meta ? meta.repeatRule : null,
     repeatFromCompletion: false,
     repeatSourceId: null,
+    estimatedMinutes: null,
+    timeSpentMinutes: 0,
     completedAt: null, position: t, updatedAt: t, hlc: hlcTick(), deleted: false
   };
   state.tasks.push(task);
@@ -61,6 +63,7 @@ function addTaskToNamedList(title, listName = "Tareas", targetListId = null) {
     dueDate: null, reminderAt: null,
     important: false, priority: 0, myDay: null,
     repeatRule: null, repeatFromCompletion: false, repeatSourceId: null,
+    estimatedMinutes: null, timeSpentMinutes: 0,
     completedAt: null, position: t, updatedAt: t, hlc: hlcTick(), deleted: false
   };
   state.tasks.push(task);
@@ -103,6 +106,8 @@ function toggleTaskDone(id, todayEpOverride) {
           repeatRule: consumeRepeatOccurrence(task.repeatRule),
           repeatFromCompletion: !!task.repeatFromCompletion,
           repeatSourceId: task.id,
+          estimatedMinutes: task.estimatedMinutes ?? null,
+          timeSpentMinutes: 0,
           myDay: null,
           completedAt: null,
           updatedAt: t,
@@ -311,4 +316,13 @@ function batchDeleteSelected() {
     saveState();
     renderAll();
   });
+}
+
+function setTaskEstimate(taskId, mins) {
+  const task = state.tasks.find(t => t.id === taskId && !t.deleted);
+  if (!task) return;
+  task.estimatedMinutes = mins;
+  touchEntity(task);
+  saveState();
+  renderAll();
 }

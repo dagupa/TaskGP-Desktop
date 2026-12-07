@@ -168,6 +168,8 @@ function normalizeLoadedState(parsed) {
     priority: t.priority ?? 0,
     repeatFromCompletion: !!t.repeatFromCompletion,
     repeatSourceId: t.repeatSourceId ?? null,
+    estimatedMinutes: t.estimatedMinutes ?? null,
+    timeSpentMinutes: t.timeSpentMinutes ?? 0,
     hlc: t.hlc || "",
   }));
   out.steps = (Array.isArray(out.steps) ? out.steps : []).map(s => ({ ...s, hlc: s.hlc || "" }));

@@ -277,6 +277,12 @@ function renderTasks() {
     }
     if (task.note) metaParts.push("<span>📝</span>");
     if (atts.length > 0) metaParts.push(`<span>📎${atts.length}</span>`);
+    if (task.estimatedMinutes || task.timeSpentMinutes) {
+      const est = task.estimatedMinutes;
+      const spent = task.timeSpentMinutes || 0;
+      const txt = est && spent ? `${spent}/${est}m` : est ? `${est}m` : `${spent}m`;
+      metaParts.push(`<span>⏱ ${txt}</span>`);
+    }
 
     card.innerHTML = `
       <div class="chk">${selectionMode ? (selectedTaskIds.has(task.id) ? "☑" : "☐") : (done ? "✓" : "")}</div>
@@ -334,6 +340,17 @@ function renderTasks() {
       list.forEach(t => container.appendChild(makeCard(t)));
     });
   } else if (currentSource === "myday" && !search) {
+    const totalEst = pending.reduce((sum, t) => sum + (t.estimatedMinutes || 0), 0);
+    if (totalEst > 0) {
+      const hrs = Math.floor(totalEst / 60);
+      const mins = totalEst % 60;
+      const loadTxt = hrs > 0 ? (mins > 0 ? `${hrs} h ${mins} min` : `${hrs} h`) : `${mins} min`;
+      const loadBanner = document.createElement("div");
+      loadBanner.className = "section-hdr";
+      loadBanner.style.color = "var(--muted)";
+      loadBanner.textContent = `⏱ Carga estimada hoy: ${loadTxt}`;
+      container.appendChild(loadBanner);
+    }
     const mainMyDay = pending.filter(t => t.dueDate == null || t.dueDate >= tEpoch);
     const overdueMyDay = pending.filter(t => t.dueDate != null && t.dueDate < tEpoch);
     mainMyDay.forEach(t => container.appendChild(makeCard(t)));
@@ -404,17 +421,59 @@ function renderSuggestions() {
     box.appendChild(row);
   });
 }
+const detailOpenSections = new Set();
+let customEstimateOpen = false;
+let advanceReminderOpen = false;
+let lastDetailTaskId = null;
+
 async function renderDetail() {
+  const formatEstLabel = (mins) => (mins ? (mins >= 60 && mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`) : "");
   const panel = document.getElementById("detailPanel");
   const task = state.tasks.find(t => t.id === selectedTaskId && !t.deleted);
   if (!task) {
+    lastDetailTaskId = null;
+    customEstimateOpen = false;
+    advanceReminderOpen = false;
     panel.innerHTML = `<div class="empty-detail">Selecciona una tarea<br/>para ver o editar su detalle</div>`;
     return;
+  }
+  if (lastDetailTaskId !== task.id) {
+    lastDetailTaskId = task.id;
+    customEstimateOpen = false;
+    advanceReminderOpen = false;
   }
   const al = activeLists();
   const steps = state.steps.filter(s => !s.deleted && s.taskId === task.id).sort((a, b) => a.position - b.position);
   const atts = state.attachments.filter(a => !a.deleted && a.taskId === task.id);
   const tStr = todayStr();
+  const allTgs = activeTags();
+  const selTagIds = new Set(getTagIdsForTask(task.id));
+  const selTags = allTgs.filter(tg => selTagIds.has(tg.id));
+
+  const estPresets = [5, 10, 15, 30, 60, 120];
+  const isCustomEst = task.estimatedMinutes != null && !estPresets.includes(task.estimatedMinutes);
+
+  const planParts = [];
+  if (task.dueDate != null) {
+    const dStr = epochDayToStr(task.dueDate);
+    planParts.push(dStr === tStr ? "Hoy" : dStr);
+  }
+  if (task.reminderAt) {
+    const rDate = new Date(task.reminderAt);
+    planParts.push("🔔 " + rDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  }
+  if (task.repeatRule) planParts.push("🔁");
+  const planSummary = planParts.length ? planParts.join(" · ") : "Sin fecha";
+
+  const timeParts = [];
+  if (task.estimatedMinutes) timeParts.push(formatEstLabel(task.estimatedMinutes));
+  if (task.timeSpentMinutes > 0) timeParts.push(`dedicado ${task.timeSpentMinutes}m`);
+  const timeSummary = timeParts.length ? timeParts.join(" · ") : "Sin estimar";
+
+  const tagsSummary = selTags.length ? selTags.map(tg => `#${escapeHtml(tg.name)}`).join(" ") : "Ninguna";
+  const attsSummary = atts.length ? `${atts.length} archivo${atts.length > 1 ? "s" : ""}` : "Ninguno";
+  const noteTrimmed = (task.note || "").trim();
+  const noteSummary = noteTrimmed ? escapeHtml(noteTrimmed.slice(0, 28) + (noteTrimmed.length > 28 ? "…" : "")) : "Vacía";
 
   panel.innerHTML = `
     <div>
@@ -424,149 +483,244 @@ async function renderDetail() {
       </div>
       <input id="detTitle" type="text" value="${escapeAttr(task.title)}" />
     </div>
-    <div>
-      <span class="field-label">Lista</span>
-      <select id="detList">
-        ${al.map(l => `<option value="${l.id}" ${l.id === task.listId ? "selected" : ""}>${escapeHtml(l.name)}</option>`).join("")}
-      </select>
+
+    <div class="detail-quick-pills">
+      <button class="detail-pill ${task.myDay === tStr ? "active" : ""}" id="detMyDayBtn">☀ Mi día</button>
+      <button class="detail-pill ${task.important ? "active" : ""}" id="detImpBtn">★ Importante</button>
+      <button class="detail-pill" onclick="startPomodoroForTask('${task.id}')">⏱ Enfoque</button>
     </div>
+
+    <div class="detail-grid-2">
+      <div>
+        <span class="field-label">Lista</span>
+        <select id="detList">
+          ${al.map(l => `<option value="${l.id}" ${l.id === task.listId ? "selected" : ""}>${escapeHtml(l.name)}</option>`).join("")}
+        </select>
+      </div>
+      <div>
+        <span class="field-label">Prioridad</span>
+        <select id="detPriority">
+          <option value="0" ${(task.priority || 0) === 0 ? "selected" : ""}>Ninguna</option>
+          <option value="1" ${(task.priority || 0) === 1 ? "selected" : ""}>Baja</option>
+          <option value="2" ${(task.priority || 0) === 2 ? "selected" : ""}>Media</option>
+          <option value="3" ${(task.priority || 0) === 3 ? "selected" : ""}>Alta</option>
+        </select>
+      </div>
+    </div>
+
     <div>
-      <span class="field-label">Pasos</span>
+      <span class="field-label">Pasos${steps.length ? ` (${steps.filter(s => s.done).length}/${steps.length})` : ""}</span>
       <div id="detSteps"></div>
       <div class="btn-row" style="margin-top:4px;">
         <input id="newStepInp" type="text" placeholder="Añadir paso..." />
         <button class="btn primary" style="flex:0 0 auto;" onclick="addStep('${task.id}')">+</button>
       </div>
     </div>
-    <div class="toggle-row">
-      <span>☀ Añadir a Mi día</span>
-      <input id="detMyDay" type="checkbox" ${task.myDay === tStr ? "checked" : ""} />
-    </div>
-    <div class="toggle-row">
-      <span>★ Importante</span>
-      <input id="detImp" type="checkbox" ${task.important ? "checked" : ""} />
-    </div>
-    <div>
-      <span class="field-label">Prioridad</span>
-      <select id="detPriority">
-        <option value="0" ${(task.priority || 0) === 0 ? "selected" : ""}>Ninguna</option>
-        <option value="1" ${(task.priority || 0) === 1 ? "selected" : ""}>Baja</option>
-        <option value="2" ${(task.priority || 0) === 2 ? "selected" : ""}>Media</option>
-        <option value="3" ${(task.priority || 0) === 3 ? "selected" : ""}>Alta</option>
-      </select>
-    </div>
-    <div>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
-        <span class="field-label" style="margin:0">Etiquetas</span>
-        <button class="chip" onclick="openTagModal()">+ Etiqueta</button>
+
+    <details class="detail-section" data-sec="plan" ${detailOpenSections.has("plan") ? "open" : ""}>
+      <summary class="detail-section-summary">
+        <span>📅 Planificación</span>
+        <span class="detail-section-meta">${planSummary}</span>
+        <span class="detail-section-chevron">▶</span>
+      </summary>
+      <div class="detail-section-body">
+        <div>
+          <span class="field-label">Fecha de vencimiento</span>
+          <input id="detDue" type="date" style="cursor:pointer" value="${epochDayToStr(task.dueDate)}" />
+          <div class="chip-row">
+            <button class="chip" onclick="setDueOffset('${task.id}', 0)">Hoy</button>
+            <button class="chip" onclick="setDueOffset('${task.id}', 1)">Mañana</button>
+            <button class="chip" onclick="setDueOffset('${task.id}', 7)">+7 días</button>
+            <button class="chip" onclick="setDueOffset('${task.id}', null)">Quitar</button>
+          </div>
+        </div>
+        <div>
+          <span class="field-label">Recordatorio</span>
+          <input id="detRem" type="datetime-local" style="cursor:pointer" value="${toLocalDatetimeValue(task.reminderAt)}" />
+          <div class="chip-row">
+            <button class="chip" onclick="setReminderPreset('${task.id}', '1h')">En 1 hora</button>
+            <button class="chip" onclick="setReminderPreset('${task.id}', '9am')">Mañana 9:00</button>
+            ${task.dueDate != null ? `<button class="chip" id="detAdvToggle">Con antelación…</button>` : ""}
+            <button class="chip" onclick="setReminderPreset('${task.id}', null)">Quitar</button>
+          </div>
+          ${task.dueDate != null ? `
+          <div id="detAdvRow" style="display:${advanceReminderOpen ? "flex" : "none"};flex-direction:column;gap:6px;margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg)">
+            <span style="font-size:11px;color:var(--muted)">Calcular recordatorio respecto al vencimiento:</span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <span style="font-size:12px">A las</span>
+              <input id="detAdvTime" type="time" value="09:00" style="width:92px" />
+              <select id="detAdvLead" style="flex:1;min-width:110px">
+                <option value="5">5 min antes</option>
+                <option value="10">10 min antes</option>
+                <option value="15">15 min antes</option>
+                <option value="30">30 min antes</option>
+                <option value="60" selected>1 hora antes</option>
+                <option value="120">2 horas antes</option>
+                <option value="1440">1 día antes</option>
+                <option value="2880">2 días antes</option>
+              </select>
+              <button class="btn primary" id="detAdvApply" style="flex:0 0 auto">Aplicar</button>
+            </div>
+          </div>` : ""}
+        </div>
+        <div>
+          <span class="field-label">Repetición</span>
+          ${(() => {
+            const rp = parseRepeatRule(task.repeatRule);
+            const base = rp ? rp.base : "";
+            const isDays = base.startsWith("DAYS:");
+            const isEvery = base.startsWith("EVERY:");
+            const everyParts = isEvery ? base.split(":") : [null, "2", "DAYS"];
+            return `
+          <select id="detRepeat">
+            <option value="">No repetir</option>
+            <option value="DAILY" ${base === "DAILY" ? "selected" : ""}>Diariamente</option>
+            <option value="WEEKLY" ${base === "WEEKLY" ? "selected" : ""}>Semanalmente</option>
+            <option value="MONTHLY" ${base === "MONTHLY" ? "selected" : ""}>Mensualmente</option>
+            <option value="YEARLY" ${base === "YEARLY" ? "selected" : ""}>Anualmente</option>
+            <option value="LAST_DAY_OF_MONTH" ${base === "LAST_DAY_OF_MONTH" ? "selected" : ""}>Último día del mes</option>
+            <option value="EVERY" ${isEvery ? "selected" : ""}>Cada N días/semanas/meses...</option>
+            <option value="CUSTOM" ${isDays ? "selected" : ""}>Días concretos (L–D)...</option>
+          </select>
+          <div class="chip-row" id="detRepeatDays" style="display:${isDays ? "flex" : "none"}"></div>
+          <div id="detRepeatEvery" style="display:${isEvery ? "flex" : "none"};gap:6px;margin-top:6px;align-items:center">
+            <span>Cada</span>
+            <input id="detRepeatEveryN" type="number" min="1" value="${everyParts[1]}" style="width:64px" />
+            <select id="detRepeatEveryUnit">
+              <option value="DAYS" ${everyParts[2] === "DAYS" ? "selected" : ""}>días</option>
+              <option value="WEEKS" ${everyParts[2] === "WEEKS" ? "selected" : ""}>semanas</option>
+              <option value="MONTHS" ${everyParts[2] === "MONTHS" ? "selected" : ""}>meses</option>
+            </select>
+          </div>
+          <div id="detRepeatLimits" style="display:${rp ? "flex" : "none"};flex-direction:column;gap:6px;margin-top:6px">
+            <label style="font-size:12px">Hasta: <input id="detRepeatUntil" type="date" value="${rp?.until || ""}" /></label>
+            <label style="font-size:12px">Máx. repeticiones: <input id="detRepeatMax" type="number" min="1" placeholder="Sin límite" value="${rp?.max ?? ""}" style="width:90px" /></label>
+            <label style="font-size:12px"><input id="detRepeatFromComp" type="checkbox" ${task.repeatFromCompletion ? "checked" : ""} /> Repetir desde fecha de completado</label>
+          </div>`;
+          })()}
+        </div>
       </div>
-      <div class="chip-row" id="detTags">
-        ${(() => {
-          const allTgs = activeTags();
-          const sel = new Set(getTagIdsForTask(task.id));
-          return allTgs.length
-            ? allTgs.map(tg => `<button class="chip" style="${sel.has(tg.id) ? `background:${androidIntToHex(tg.color)};color:#fff;border-color:transparent;` : ""}" onclick="toggleTaskTag('${task.id}','${tg.id}')">#${escapeHtml(tg.name)}</button>`).join("")
-            : `<span style="font-size:12px;color:var(--muted);">Sin etiquetas</span>`;
-        })()}
+    </details>
+
+    <details class="detail-section" data-sec="time" ${detailOpenSections.has("time") ? "open" : ""}>
+      <summary class="detail-section-summary">
+        <span>⏱ Tiempo estimado</span>
+        <span class="detail-section-meta">${timeSummary}</span>
+        <span class="detail-section-chevron">▶</span>
+      </summary>
+      <div class="detail-section-body">
+        ${task.timeSpentMinutes ? `<div style="font-size:12px;color:var(--muted);">Tiempo dedicado: <strong>${task.timeSpentMinutes} min</strong></div>` : ""}
+        <div class="chip-row" style="margin-top:2px;">
+          ${estPresets.map(m => `<button class="chip" style="${task.estimatedMinutes === m ? "background:var(--primary);color:#fff;border-color:transparent;" : ""}" onclick="setTaskEstimate('${task.id}', ${m})">${formatEstLabel(m)}</button>`).join("")}
+          <button class="chip" id="detCustomEstToggle" style="${isCustomEst ? "background:var(--primary);color:#fff;border-color:transparent;" : ""}">${isCustomEst ? `${task.estimatedMinutes}m ✎` : "Personalizar"}</button>
+          <button class="chip" onclick="setTaskEstimate('${task.id}', null)">Quitar</button>
+        </div>
+        <div id="detCustomEstRow" style="display:${customEstimateOpen ? "flex" : "none"};gap:6px;align-items:center;">
+          <input id="detCustomEstInp" type="number" min="1" max="1440" placeholder="Minutos..." value="${task.estimatedMinutes || ""}" style="width:100px;" />
+          <button class="btn primary" id="detCustomEstApply" style="flex:0 0 auto;">Aplicar</button>
+        </div>
       </div>
-    </div>
-    <div>
-      <span class="field-label">Fecha de vencimiento</span>
-      <input id="detDue" type="date" style="cursor:pointer" value="${epochDayToStr(task.dueDate)}" />
-      <div class="chip-row">
-        <button class="chip" onclick="setDueOffset('${task.id}', 0)">Hoy</button>
-        <button class="chip" onclick="setDueOffset('${task.id}', 1)">Mañana</button>
-        <button class="chip" onclick="setDueOffset('${task.id}', 7)">+7 días</button>
-        <button class="chip" onclick="setDueOffset('${task.id}', null)">Quitar</button>
+    </details>
+
+    <details class="detail-section" data-sec="tags" ${detailOpenSections.has("tags") ? "open" : ""}>
+      <summary class="detail-section-summary">
+        <span>🏷 Etiquetas</span>
+        <span class="detail-section-meta">${tagsSummary}</span>
+        <span class="detail-section-chevron">▶</span>
+      </summary>
+      <div class="detail-section-body">
+        <div style="display:flex;justify-content:flex-end;">
+          <button class="chip" onclick="openTagModal()">+ Nueva etiqueta</button>
+        </div>
+        <div class="chip-row" id="detTags" style="margin-top:0;">
+          ${allTgs.length
+            ? allTgs.map(tg => `<button class="chip" style="${selTagIds.has(tg.id) ? `background:${androidIntToHex(tg.color)};color:#fff;border-color:transparent;` : ""}" onclick="toggleTaskTag('${task.id}','${tg.id}')">#${escapeHtml(tg.name)}</button>`).join("")
+            : `<span style="font-size:12px;color:var(--muted);">Sin etiquetas</span>`}
+        </div>
       </div>
-    </div>
-    <div>
-      <span class="field-label">Recordatorio</span>
-      <input id="detRem" type="datetime-local" style="cursor:pointer" value="${toLocalDatetimeValue(task.reminderAt)}" />
-      <div class="chip-row">
-        <button class="chip" onclick="setReminderPreset('${task.id}', '1h')">En 1 hora</button>
-        <button class="chip" onclick="setReminderPreset('${task.id}', '9am')">Mañana 9:00</button>
-        <button class="chip" onclick="setReminderPreset('${task.id}', null)">Quitar</button>
+    </details>
+
+    <details class="detail-section" data-sec="atts" ${detailOpenSections.has("atts") ? "open" : ""}>
+      <summary class="detail-section-summary">
+        <span>📎 Adjuntos</span>
+        <span class="detail-section-meta">${attsSummary}</span>
+        <span class="detail-section-chevron">▶</span>
+      </summary>
+      <div class="detail-section-body">
+        <div class="btn-row">
+          <button class="btn" onclick="document.getElementById('attFileInp').click()">📎 Archivo / Imagen</button>
+          <button class="btn" onclick="openCameraModal('${task.id}')">📷 Hacer foto</button>
+          <input id="attFileInp" type="file" multiple style="display:none" onchange="handleAttachFiles('${task.id}', event)" />
+        </div>
+        <div id="detAtts"></div>
       </div>
-      ${task.dueDate != null ? `
-      <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap">
-        <input id="detAdvTime" type="time" value="09:00" style="width:96px" />
-        <select id="detAdvLead">
-          <option value="5">5 min antes</option>
-          <option value="10">10 min antes</option>
-          <option value="15">15 min antes</option>
-          <option value="30">30 min antes</option>
-          <option value="60" selected>1 hora antes</option>
-          <option value="120">2 horas antes</option>
-          <option value="1440">1 día antes</option>
-          <option value="2880">2 días antes</option>
-        </select>
-        <button class="chip" onclick="applyAdvanceReminder('${task.id}')">Con antelación</button>
-      </div>` : ""}
-    </div>
-    <div>
-      <span class="field-label">Repetición</span>
-      ${(() => {
-        const rp = parseRepeatRule(task.repeatRule);
-        const base = rp ? rp.base : "";
-        const isDays = base.startsWith("DAYS:");
-        const isEvery = base.startsWith("EVERY:");
-        const everyParts = isEvery ? base.split(":") : [null, "2", "DAYS"];
-        return `
-      <select id="detRepeat">
-        <option value="">No repetir</option>
-        <option value="DAILY" ${base === "DAILY" ? "selected" : ""}>Diariamente</option>
-        <option value="WEEKLY" ${base === "WEEKLY" ? "selected" : ""}>Semanalmente</option>
-        <option value="MONTHLY" ${base === "MONTHLY" ? "selected" : ""}>Mensualmente</option>
-        <option value="YEARLY" ${base === "YEARLY" ? "selected" : ""}>Anualmente</option>
-        <option value="LAST_DAY_OF_MONTH" ${base === "LAST_DAY_OF_MONTH" ? "selected" : ""}>Último día del mes</option>
-        <option value="EVERY" ${isEvery ? "selected" : ""}>Cada N días/semanas/meses...</option>
-        <option value="CUSTOM" ${isDays ? "selected" : ""}>Días concretos (L–D)...</option>
-      </select>
-      <div class="chip-row" id="detRepeatDays" style="display:${isDays ? "flex" : "none"}"></div>
-      <div id="detRepeatEvery" style="display:${isEvery ? "flex" : "none"};gap:6px;margin-top:6px;align-items:center">
-        <span>Cada</span>
-        <input id="detRepeatEveryN" type="number" min="1" value="${everyParts[1]}" style="width:64px" />
-        <select id="detRepeatEveryUnit">
-          <option value="DAYS" ${everyParts[2] === "DAYS" ? "selected" : ""}>días</option>
-          <option value="WEEKS" ${everyParts[2] === "WEEKS" ? "selected" : ""}>semanas</option>
-          <option value="MONTHS" ${everyParts[2] === "MONTHS" ? "selected" : ""}>meses</option>
-        </select>
-      </div>
-      <div id="detRepeatLimits" style="display:${rp ? "flex" : "none"};flex-direction:column;gap:6px;margin-top:6px">
-        <label style="font-size:12px">Hasta: <input id="detRepeatUntil" type="date" value="${rp?.until || ""}" /></label>
-        <label style="font-size:12px">Máx. repeticiones: <input id="detRepeatMax" type="number" min="1" placeholder="Sin límite" value="${rp?.max ?? ""}" style="width:90px" /></label>
-        <label style="font-size:12px"><input id="detRepeatFromComp" type="checkbox" ${task.repeatFromCompletion ? "checked" : ""} /> Repetir desde fecha de completado</label>
-      </div>`;
-      })()}
-    </div>
-    <div>
-      <span class="field-label">Adjuntos</span>
-      <div class="btn-row">
-        <button class="btn" onclick="document.getElementById('attFileInp').click()">📎 Archivo / Imagen</button>
-        <button class="btn" onclick="openCameraModal('${task.id}')">📷 Hacer foto</button>
-        <input id="attFileInp" type="file" multiple style="display:none" onchange="handleAttachFiles('${task.id}', event)" />
-      </div>
-      <div id="detAtts"></div>
-    </div>
-    <div>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
-        <span class="field-label" style="margin:0">Nota</span>
-        <div style="display:flex;gap:4px;">
+    </details>
+
+    <details class="detail-section" data-sec="note" ${detailOpenSections.has("note") ? "open" : ""}>
+      <summary class="detail-section-summary">
+        <span>📝 Nota</span>
+        <span class="detail-section-meta">${noteSummary}</span>
+        <span class="detail-section-chevron">▶</span>
+      </summary>
+      <div class="detail-section-body">
+        <div style="display:flex;justify-content:flex-end;gap:4px;">
           <button class="chip" onclick="toggleNotePreview()" title="Alternar vista previa Markdown">${notePreviewMode ? "✎ Editar" : "👁 Vista previa"}</button>
           <button class="btn" onclick="startVoiceNote('${task.id}')" title="Dictar nota por voz" style="padding:2px 8px">🎤</button>
         </div>
+        <textarea id="detNote" style="display:${notePreviewMode ? "none" : "block"}">${escapeHtml(task.note || "")}</textarea>
+        <div id="detNotePreview" class="note-preview" style="display:${notePreviewMode ? "block" : "none"}">${renderNoteMarkdown(task.note || "")}</div>
       </div>
-      <textarea id="detNote" style="display:${notePreviewMode ? "none" : "block"}">${escapeHtml(task.note || "")}</textarea>
-      <div id="detNotePreview" class="note-preview" style="display:${notePreviewMode ? "block" : "none"}">${renderNoteMarkdown(task.note || "")}</div>
-    </div>
+    </details>
+
     <div class="btn-row">
-      <button class="btn" onclick="startPomodoroForTask('${task.id}')">⏱ Enfoque</button>
       <button class="btn" onclick="saveTaskAsTemplate('${task.id}')">📋 Plantilla</button>
+      <button class="btn" onclick="openInGoogleCalendar('${task.id}')">📅 Google Calendar</button>
     </div>
-    <button class="btn" onclick="openInGoogleCalendar('${task.id}')">📅 Añadir a Google Calendar</button>
     <button class="btn danger" onclick="deleteTaskWithUndo('${task.id}')">Eliminar tarea</button>
   `;
+
+  panel.querySelectorAll("details.detail-section").forEach(det => {
+    det.addEventListener("toggle", () => {
+      const sec = det.dataset.sec;
+      if (det.open) detailOpenSections.add(sec);
+      else detailOpenSections.delete(sec);
+    });
+  });
+
+  const detAdvToggle = document.getElementById("detAdvToggle");
+  if (detAdvToggle) {
+    detAdvToggle.onclick = () => {
+      advanceReminderOpen = !advanceReminderOpen;
+      document.getElementById("detAdvRow").style.display = advanceReminderOpen ? "flex" : "none";
+    };
+  }
+  const detAdvApply = document.getElementById("detAdvApply");
+  if (detAdvApply) {
+    detAdvApply.onclick = () => {
+      advanceReminderOpen = false;
+      applyAdvanceReminder(task.id);
+    };
+  }
+
+  document.getElementById("detCustomEstToggle").onclick = () => {
+    customEstimateOpen = !customEstimateOpen;
+    const row = document.getElementById("detCustomEstRow");
+    row.style.display = customEstimateOpen ? "flex" : "none";
+    if (customEstimateOpen) document.getElementById("detCustomEstInp").focus();
+  };
+  const applyCustomEst = () => {
+    const val = parseInt(document.getElementById("detCustomEstInp").value, 10);
+    if (!isNaN(val) && val > 0) {
+      customEstimateOpen = false;
+      setTaskEstimate(task.id, Math.min(val, 1440));
+    } else {
+      showToast("Introduce un número de minutos válido (> 0)");
+    }
+  };
+  document.getElementById("detCustomEstApply").onclick = applyCustomEst;
+  document.getElementById("detCustomEstInp").onkeydown = (e) => {
+    if (e.key === "Enter") applyCustomEst();
+  };
 
   const stepsDiv = document.getElementById("detSteps");
   steps.forEach(s => {
@@ -618,8 +772,8 @@ async function renderDetail() {
   };
   document.getElementById("detList").onchange = (e) => { task.listId = e.target.value; touchEntity(task); saveState(); renderAll(); };
   document.getElementById("newStepInp").onkeydown = (e) => { if (e.key === "Enter") addStep(task.id); };
-  document.getElementById("detMyDay").onchange = (e) => { task.myDay = e.target.checked ? todayStr() : null; touchEntity(task); saveState(); renderAll(); };
-  document.getElementById("detImp").onchange = (e) => { task.important = e.target.checked; touchEntity(task); saveState(); renderAll(); };
+  document.getElementById("detMyDayBtn").onclick = () => { task.myDay = task.myDay === todayStr() ? null : todayStr(); touchEntity(task); saveState(); renderAll(); };
+  document.getElementById("detImpBtn").onclick = () => { task.important = !task.important; touchEntity(task); saveState(); renderAll(); };
   document.getElementById("detPriority").onchange = (e) => { task.priority = parseInt(e.target.value, 10) || 0; touchEntity(task); saveState(); renderAll(); };
   const detDueEl = document.getElementById("detDue");
   detDueEl.onclick = () => { try { detDueEl.showPicker?.(); } catch {} };

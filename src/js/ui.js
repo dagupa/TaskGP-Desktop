@@ -711,17 +711,24 @@ function addSuggestionToMyDay(taskId) {
 // ---- Temporizador Pomodoro / Enfoque ----
 function startPomodoroForTask(taskId) {
   if (pomodoroState.timerId) { clearInterval(pomodoroState.timerId); pomodoroState.timerId = null; }
-  pomodoroState = { taskId, mode: "work", secondsLeft: 25 * 60, running: true, timerId: null };
-  pomodoroState.timerId = setInterval(_tickPomodoro, 1000);
+  const secs = 25 * 60;
+  pomodoroState = { taskId, mode: "work", secondsLeft: secs, running: true, timerId: null, phaseEndMs: Date.now() + secs * 1000 };
+  pomodoroState.timerId = setInterval(_tickPomodoro, 500);
   renderPomodoroBar();
 }
 function _tickPomodoro() {
   if (!pomodoroState.running) return;
-  if (pomodoroState.secondsLeft > 0) {
-    pomodoroState.secondsLeft--;
-    renderPomodoroBar();
+  const left = pomodoroState.phaseEndMs
+    ? Math.max(0, Math.ceil((pomodoroState.phaseEndMs - Date.now()) / 1000))
+    : Math.max(0, pomodoroState.secondsLeft - 1);
+  if (left > 0) {
+    if (left !== pomodoroState.secondsLeft) {
+      pomodoroState.secondsLeft = left;
+      renderPomodoroBar();
+    }
     return;
   }
+  pomodoroState.secondsLeft = 0;
   playFocusAlarm();
   if (pomodoroState.mode === "work") {
     const tStr = todayStr();
@@ -741,26 +748,39 @@ function _tickPomodoro() {
     }
     pomodoroState.mode = "break";
     pomodoroState.secondsLeft = 5 * 60;
+    pomodoroState.phaseEndMs = Date.now() + 5 * 60 * 1000;
   } else {
     showToast("⏱ Fin del descanso — listo para otro bloque");
+    if (pomodoroState.timerId) { clearInterval(pomodoroState.timerId); pomodoroState.timerId = null; }
     pomodoroState.mode = "work";
     pomodoroState.secondsLeft = 25 * 60;
     pomodoroState.running = false;
+    pomodoroState.phaseEndMs = 0;
   }
   renderPomodoroBar();
 }
 function togglePomodoroRunning() {
   pomodoroState.running = !pomodoroState.running;
+  if (pomodoroState.running) {
+    pomodoroState.phaseEndMs = Date.now() + pomodoroState.secondsLeft * 1000;
+    if (!pomodoroState.timerId) pomodoroState.timerId = setInterval(_tickPomodoro, 500);
+  } else {
+    if (pomodoroState.phaseEndMs) {
+      pomodoroState.secondsLeft = Math.max(0, Math.ceil((pomodoroState.phaseEndMs - Date.now()) / 1000));
+    }
+    if (pomodoroState.timerId) { clearInterval(pomodoroState.timerId); pomodoroState.timerId = null; }
+  }
   renderPomodoroBar();
 }
 function switchPomodoroPhase() {
   pomodoroState.mode = pomodoroState.mode === "work" ? "break" : "work";
   pomodoroState.secondsLeft = (pomodoroState.mode === "work" ? 25 : 5) * 60;
+  pomodoroState.phaseEndMs = pomodoroState.running ? Date.now() + pomodoroState.secondsLeft * 1000 : 0;
   renderPomodoroBar();
 }
 function stopPomodoro() {
   if (pomodoroState.timerId) clearInterval(pomodoroState.timerId);
-  pomodoroState = { taskId: null, mode: "work", secondsLeft: 25 * 60, running: false, timerId: null };
+  pomodoroState = { taskId: null, mode: "work", secondsLeft: 25 * 60, running: false, timerId: null, phaseEndMs: 0 };
   renderPomodoroBar();
 }
 function renderPomodoroBar() {
@@ -912,6 +932,8 @@ function instantiateTemplate(templateId) {
     reminderAt: null,
     important: !!tp.important || currentSource === "important",
     priority: tp.priority ?? 0,
+    estimatedMinutes: tp.estimatedMinutes ?? null,
+    timeSpentMinutes: 0,
     myDay: currentSource === "myday" ? todayStr() : null,
     repeatRule: tp.repeatRule ?? null,
     repeatFromCompletion: !!tp.repeatFromCompletion,
@@ -1011,6 +1033,8 @@ function instantiateListTemplate(templateId, customName = null, customColor = nu
       reminderAt: null,
       important: !!tk.important,
       priority: tk.priority ?? 0,
+      estimatedMinutes: tk.estimatedMinutes ?? null,
+      timeSpentMinutes: 0,
       myDay: null,
       repeatRule: tk.repeatRule ?? null,
       repeatFromCompletion: !!tk.repeatFromCompletion,
@@ -1072,6 +1096,8 @@ function applyListTemplateToList(listId, templateId) {
       reminderAt: null,
       important: !!tk.important,
       priority: tk.priority ?? 0,
+      estimatedMinutes: tk.estimatedMinutes ?? null,
+      timeSpentMinutes: 0,
       myDay: null,
       repeatRule: tk.repeatRule ?? null,
       repeatFromCompletion: !!tk.repeatFromCompletion,
@@ -1197,7 +1223,8 @@ function openWeeklyReview() {
     const openTasks = tasks.filter(t => t.completedAt == null);
     const tStr = todayStr();
     const todayEpoch = strToEpochDay(tStr);
-    const lastRev = localStorage.getItem(LAST_KEY);
+    const lastRev = state.lastWeeklyReview || localStorage.getItem(LAST_KEY);
+    if (lastRev && !state.lastWeeklyReview) state.lastWeeklyReview = lastRev;
     if (badgeEl) badgeEl.textContent = lastRev ? `Última: ${lastRev}` : "Primera revisión";
 
     progEl.innerHTML = stepTitles.map((_, i) =>
@@ -1299,7 +1326,9 @@ function openWeeklyReview() {
     } else {
       const weekAgoMs = Date.now() - 7 * 86400000;
       const doneWeek = tasks.filter(t => t.completedAt != null && t.completedAt >= weekAgoMs);
-      const minsWeek = doneWeek.reduce((acc, t) => acc + (t.timeSpentMinutes || 0), 0);
+      const minsWeek = tasks
+        .filter(t => (t.completedAt != null && t.completedAt >= weekAgoMs) || (t.completedAt == null && t.updatedAt >= weekAgoMs))
+        .reduce((acc, t) => acc + (t.timeSpentMinutes || 0), 0);
       const overdueLeft = openTasks.filter(t => t.dueDate != null && t.dueDate < todayEpoch).length;
 
       bodyEl.innerHTML = `
@@ -1325,7 +1354,10 @@ function openWeeklyReview() {
       footerEl.appendChild(makeChip("Siguiente →", () => { step++; renderStep(); }, true));
     } else {
       footerEl.appendChild(makeChip("✓ Finalizar revisión", () => {
-        localStorage.setItem(LAST_KEY, todayStr());
+        const doneDate = todayStr();
+        state.lastWeeklyReview = doneDate;
+        localStorage.setItem(LAST_KEY, doneDate);
+        saveState();
         closeModal("weeklyReviewModal");
         showToast("¡Revisión semanal completada!");
       }, true));

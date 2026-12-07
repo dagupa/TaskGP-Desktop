@@ -22,6 +22,7 @@ function importMicrosoftTodo(raw) {
           reminderAt: null,
           important: String(ot.importance || "").toLowerCase() === "high" || !!ot.important,
           priority: 0,
+          estimatedMinutes: null, timeSpentMinutes: 0,
           myDay: null, repeatRule: null, repeatFromCompletion: false, repeatSourceId: null,
           completedAt: String(ot.status || "").toLowerCase() === "completed" || ot.completed ? t : null,
           position: t + ti, updatedAt: t, hlc: hlcTick(), deleted: false
@@ -62,7 +63,7 @@ function importMicrosoftTodo(raw) {
       state.lists.push({ id: lid, name, color: hexToAndroidInt("#265396"), icon: "list", groupId: null, position: t + li, updatedAt: t, hlc: hlcTick(), deleted: false });
       la++;
       items.forEach((it, ti) => {
-        state.tasks.push({ id: uid(), listId: lid, title: it.title, note: it.note, dueDate: it.dueDate, reminderAt: null, important: it.important, priority: 0, myDay: null, repeatRule: null, repeatFromCompletion: false, repeatSourceId: null, completedAt: it.completed ? t : null, position: t + ti, updatedAt: t, hlc: hlcTick(), deleted: false });
+        state.tasks.push({ id: uid(), listId: lid, title: it.title, note: it.note, dueDate: it.dueDate, reminderAt: null, important: it.important, priority: 0, estimatedMinutes: null, timeSpentMinutes: 0, myDay: null, repeatRule: null, repeatFromCompletion: false, repeatSourceId: null, completedAt: it.completed ? t : null, position: t + ti, updatedAt: t, hlc: hlcTick(), deleted: false });
         ta++;
       });
     });

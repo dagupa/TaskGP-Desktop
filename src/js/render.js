@@ -425,8 +425,13 @@ const detailOpenSections = new Set();
 let customEstimateOpen = false;
 let advanceReminderOpen = false;
 let lastDetailTaskId = null;
+let detailRenderSeq = 0;
+let detailBlobUrls = [];
 
 async function renderDetail() {
+  const reqId = ++detailRenderSeq;
+  detailBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch {} });
+  detailBlobUrls = [];
   const formatEstLabel = (mins) => (mins ? (mins >= 60 && mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`) : "");
   const panel = document.getElementById("detailPanel");
   const task = state.tasks.find(t => t.id === selectedTaskId && !t.deleted);
@@ -732,40 +737,6 @@ async function renderDetail() {
     stepsDiv.appendChild(row);
   });
 
-  const attsDiv = document.getElementById("detAtts");
-  for (const att of atts) {
-    const row = document.createElement("div");
-    row.className = "att-item";
-    const blob = await getAttachmentBlob(att.id);
-    if (blob && att.mimeType.startsWith("image/")) {
-      const img = document.createElement("img");
-      img.src = URL.createObjectURL(blob);
-      row.appendChild(img);
-    } else {
-      const ic = document.createElement("span");
-      ic.style.flex = "0"; ic.textContent = "📄";
-      row.appendChild(ic);
-    }
-    const nameEl = document.createElement("span");
-    nameEl.textContent = att.fileName;
-    row.appendChild(nameEl);
-    const delBtn = document.createElement("button");
-    delBtn.className = "icon-btn";
-    delBtn.textContent = "✕";
-    delBtn.onclick = async (e) => {
-      e.stopPropagation();
-      att.deleted = true; touchEntity(att);
-      await deleteAttachmentBlob(att.id);
-      saveState(); renderAll();
-    };
-    row.appendChild(delBtn);
-    row.onclick = () => {
-      if (blob) window.open(URL.createObjectURL(blob), "_blank");
-      else showToast("Archivo no disponible en este navegador");
-    };
-    attsDiv.appendChild(row);
-  }
-
   document.getElementById("detTitle").onchange = (e) => {
     const v = e.target.value.trim();
     if (v) { task.title = v; touchEntity(task); saveState(); renderTasks(); }
@@ -859,6 +830,48 @@ async function renderDetail() {
       handleAttachFiles(task.id, { target: { files: e.dataTransfer.files } });
     }
   };
+
+  const attsDiv = document.getElementById("detAtts");
+  for (const att of atts) {
+    const blob = await getAttachmentBlob(att.id);
+    if (reqId !== detailRenderSeq) return;
+    const row = document.createElement("div");
+    row.className = "att-item";
+    if (blob && att.mimeType.startsWith("image/")) {
+      const img = document.createElement("img");
+      const thumbUrl = URL.createObjectURL(blob);
+      detailBlobUrls.push(thumbUrl);
+      img.src = thumbUrl;
+      row.appendChild(img);
+    } else {
+      const ic = document.createElement("span");
+      ic.style.flex = "0"; ic.textContent = "📄";
+      row.appendChild(ic);
+    }
+    const nameEl = document.createElement("span");
+    nameEl.textContent = att.fileName;
+    row.appendChild(nameEl);
+    const delBtn = document.createElement("button");
+    delBtn.className = "icon-btn";
+    delBtn.textContent = "✕";
+    delBtn.onclick = async (e) => {
+      e.stopPropagation();
+      att.deleted = true; touchEntity(att);
+      await deleteAttachmentBlob(att.id);
+      saveState(); renderAll();
+    };
+    row.appendChild(delBtn);
+    row.onclick = () => {
+      if (blob) {
+        const openUrl = URL.createObjectURL(blob);
+        window.open(openUrl, "_blank");
+        setTimeout(() => URL.revokeObjectURL(openUrl), 60000);
+      } else {
+        showToast("Archivo no disponible en este navegador");
+      }
+    };
+    attsDiv.appendChild(row);
+  }
 }
 
 function renderQuickFilterBar() {

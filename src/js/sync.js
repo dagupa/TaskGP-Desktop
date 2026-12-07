@@ -141,9 +141,11 @@ function changeSyncAutoInterval(msStr) {
 function exportSnapshotFile() {
   const blob = new Blob([buildSnapshotJson()], { type: "application/json" });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(blob);
+  a.href = url;
   a.download = `todoclone-sync-${state.deviceId}.json`;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 async function refreshSyncFolderState() {

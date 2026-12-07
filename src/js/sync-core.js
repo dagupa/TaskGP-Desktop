@@ -24,6 +24,7 @@ function encodeSnapshot({
   incremental = false,
   sinceMillis = 0,
   stale = false,
+  lastWeeklyReview = null,
 }) {
   const root = {
     version: SNAPSHOT_VERSION,
@@ -36,6 +37,9 @@ function encodeSnapshot({
   }
   if (stale) {
     root.stale = true;
+  }
+  if (lastWeeklyReview) {
+    root.lastWeeklyReview = lastWeeklyReview;
   }
   if (listGroups.length > 0) {
     root.listGroups = listGroups.map(g => ({
@@ -279,6 +283,7 @@ function decodeSnapshot(jsonText) {
       hlc: o.hlc || "",
       deleted: !!o.deleted,
     })),
+    lastWeeklyReview: root.lastWeeklyReview || null,
   };
 }
 
@@ -349,6 +354,9 @@ function mergeSnapshotIntoState(stateObj, jsonText, { nowProvider = () => Date.n
   mergeById(stateObj.savedViews, snapshot.savedViews);
   mergeById(stateObj.templates, snapshot.templates || []);
   mergeById(stateObj.listTemplates, snapshot.listTemplates || []);
+  if (snapshot.lastWeeklyReview && (!stateObj.lastWeeklyReview || snapshot.lastWeeklyReview > stateObj.lastWeeklyReview)) {
+    stateObj.lastWeeklyReview = snapshot.lastWeeklyReview;
+  }
 
   const ttMap = new Map(stateObj.taskTags.map((it, i) => [`${it.taskId}\u0000${it.tagId}`, i]));
   for (const remote of snapshot.taskTags) {
@@ -627,6 +635,7 @@ async function syncWithStore({
       listTemplates: stateObj.listTemplates || [],
       exportedAt: exportTs,
       stale: exportStale,
+      lastWeeklyReview: stateObj.lastWeeklyReview || null,
     }));
     await store.delete(myIncName);
     syncMeta.lastFullExportAt = exportTs;
@@ -649,6 +658,7 @@ async function syncWithStore({
       incremental: true,
       sinceMillis: since,
       stale: exportStale,
+      lastWeeklyReview: stateObj.lastWeeklyReview || null,
     }));
     syncMeta.lastExportedAt = exportTs;
   }

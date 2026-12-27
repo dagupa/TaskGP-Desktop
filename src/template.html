@@ -191,7 +191,7 @@
             <option value="calendar">📅 Calendario</option>
             <option value="kanban">▦ Tablero</option>
           </select>
-          <select id="sortSelect" onchange="renderTasks()">
+          <select id="sortSelect" onchange="onSortChange(this.value)">
             <option value="manual">Orden manual</option>
             <option value="due">Fecha de vencimiento</option>
             <option value="priority">Prioridad</option>
@@ -963,6 +963,29 @@
         <button class="btn primary" onclick="closeModal('helpModal')">
           Entendido
         </button>
+      </div>
+    </div>
+
+    <!-- Modal Tarea o evento vencido (Google Calendar) -->
+    <div class="modal-backdrop" id="overdueCalendarModal">
+      <div class="modal">
+        <h3>Tarea o evento vencido</h3>
+        <p id="overdueCalendarMsg"></p>
+        <div class="field-row">
+          <label for="overdueCalendarDateInput">Nueva fecha de vencimiento</label>
+          <input type="date" id="overdueCalendarDateInput" />
+        </div>
+        <div class="modal-actions" style="flex-wrap: wrap; gap: 8px">
+          <button class="btn" onclick="dismissOverdueCalendarPrompt()">
+            Más tarde
+          </button>
+          <button class="btn" onclick="rescheduleOverdueCalendarTask()">
+            Cambiar fecha
+          </button>
+          <button class="btn danger" onclick="deleteOverdueCalendarTask()">
+            Eliminar definitivamente
+          </button>
+        </div>
       </div>
     </div>
 

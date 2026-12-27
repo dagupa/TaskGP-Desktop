@@ -700,7 +700,7 @@
             <option value="calendar">📅 Calendario</option>
             <option value="kanban">▦ Tablero</option>
           </select>
-          <select id="sortSelect" onchange="renderTasks()">
+          <select id="sortSelect" onchange="onSortChange(this.value)">
             <option value="manual">Orden manual</option>
             <option value="due">Fecha de vencimiento</option>
             <option value="priority">Prioridad</option>
@@ -1472,6 +1472,29 @@
         <button class="btn primary" onclick="closeModal('helpModal')">
           Entendido
         </button>
+      </div>
+    </div>
+
+    <!-- Modal Tarea o evento vencido (Google Calendar) -->
+    <div class="modal-backdrop" id="overdueCalendarModal">
+      <div class="modal">
+        <h3>Tarea o evento vencido</h3>
+        <p id="overdueCalendarMsg"></p>
+        <div class="field-row">
+          <label for="overdueCalendarDateInput">Nueva fecha de vencimiento</label>
+          <input type="date" id="overdueCalendarDateInput" />
+        </div>
+        <div class="modal-actions" style="flex-wrap: wrap; gap: 8px">
+          <button class="btn" onclick="dismissOverdueCalendarPrompt()">
+            Más tarde
+          </button>
+          <button class="btn" onclick="rescheduleOverdueCalendarTask()">
+            Cambiar fecha
+          </button>
+          <button class="btn danger" onclick="deleteOverdueCalendarTask()">
+            Eliminar definitivamente
+          </button>
+        </div>
       </div>
     </div>
 
@@ -2403,6 +2426,7 @@ let groupModalColor = PRESET_COLORS[0];
 let groupModalIcon = "folder";
 let tagModalColor = PRESET_COLORS[1];
 const EXPANDED_GROUPS_KEY = "taskgp_expanded_groups";
+const SORT_ORDERS_KEY = "taskgp_sort_orders";
 function loadExpandedGroupIds() {
   try {
     if (typeof localStorage === "undefined") return new Set();
@@ -2417,7 +2441,32 @@ function saveExpandedGroupIds() {
     }
   } catch {}
 }
+function loadSortOrders() {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(SORT_ORDERS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch { return {}; }
+}
+function saveSortOrders() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(SORT_ORDERS_KEY, JSON.stringify(sortOrdersBySource));
+    }
+  } catch {}
+}
+function getSortOrderForSource(source) {
+  return sortOrdersBySource[source] || "manual";
+}
+function setSortOrderForSource(source, sort) {
+  sortOrdersBySource[source] = sort || "manual";
+  saveSortOrders();
+}
 let expandedGroupIds = loadExpandedGroupIds();
+let sortOrdersBySource = loadSortOrders();
+let overduePromptSource = null;
+let handledOverdueIds = new Set();
+let activeOverdueTaskId = null;
 let dragTaskId = null;
 let dragListId = null;
 let dragGroupId = null;
@@ -3248,7 +3297,10 @@ function renderTasks() {
   let pending = items.filter(t => t.completedAt == null);
   let completed = items.filter(t => t.completedAt != null);
 
-  const sort = document.getElementById("sortSelect").value;
+  const sortSelectEl = document.getElementById("sortSelect");
+  const savedSort = getSortOrderForSource(currentSource);
+  if (sortSelectEl.value !== savedSort) sortSelectEl.value = savedSort;
+  const sort = sortSelectEl.value;
   if (sort === "manual") pending.sort((a, b) => a.position - b.position);
   else if (sort === "due") pending.sort((a, b) => (a.dueDate ?? 9e9) - (b.dueDate ?? 9e9) || a.position - b.position);
   else if (sort === "priority") pending.sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.position - b.position);
@@ -3259,6 +3311,20 @@ function renderTasks() {
   container.innerHTML = "";
   const tEpoch = dateToEpochDay(new Date());
   const tStr = todayStr();
+
+  if (currentSource !== overduePromptSource) {
+    overduePromptSource = currentSource;
+    handledOverdueIds = new Set();
+  }
+  const activeLstForOverdue = !search ? listsMap[currentSource] : null;
+  if (activeLstForOverdue && activeLstForOverdue.name === "Google Calendar" && activeOverdueTaskId == null) {
+    const overdueItem = pending
+      .filter(t => t.dueDate != null && t.dueDate < tEpoch && !handledOverdueIds.has(t.id))
+      .sort((a, b) => a.dueDate - b.dueDate)[0];
+    if (overdueItem && typeof openOverdueCalendarModal === "function") {
+      openOverdueCalendarModal(overdueItem);
+    }
+  }
 
   const makeCard = (task) => {
     const done = task.completedAt != null;
@@ -5441,6 +5507,66 @@ function openInGoogleCalendar(taskId) {
   }
   const url = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(task.title)}&details=${encodeURIComponent(task.note || "")}${datesParam}`;
   window.open(url, "_blank");
+}
+
+function onSortChange(sort) {
+  setSortOrderForSource(currentSource, sort);
+  renderTasks();
+}
+
+function openOverdueCalendarModal(task) {
+  activeOverdueTaskId = task.id;
+  const tEpoch = dateToEpochDay(new Date());
+  const daysOverdue = tEpoch - task.dueDate;
+  const daysLabel = daysOverdue === 1 ? "1 día" : `${daysOverdue} días`;
+  const dateStr = formatDate(task.dueDate);
+  document.getElementById("overdueCalendarMsg").textContent =
+    `«${task.title}» venció hace ${daysLabel} (${dateStr}). ¿Quieres eliminarlo definitivamente o ponerle otra fecha de vencimiento?`;
+  document.getElementById("overdueCalendarDateInput").value = todayStr();
+  openModal("overdueCalendarModal");
+}
+
+function dismissOverdueCalendarPrompt() {
+  if (activeOverdueTaskId) handledOverdueIds.add(activeOverdueTaskId);
+  activeOverdueTaskId = null;
+  closeModal("overdueCalendarModal");
+  renderTasks();
+}
+
+function rescheduleOverdueCalendarTask() {
+  const id = activeOverdueTaskId;
+  if (!id) return;
+  const dateVal = document.getElementById("overdueCalendarDateInput").value;
+  const task = state.tasks.find(t => t.id === id && !t.deleted);
+  if (task && dateVal) {
+    task.dueDate = strToEpochDay(dateVal);
+    touchEntity(task, nowMs());
+    saveState();
+  }
+  handledOverdueIds.add(id);
+  activeOverdueTaskId = null;
+  closeModal("overdueCalendarModal");
+  renderAll();
+}
+
+function deleteOverdueCalendarTask() {
+  const id = activeOverdueTaskId;
+  if (!id) return;
+  const task = state.tasks.find(t => t.id === id && !t.deleted);
+  if (task) {
+    const t = nowMs();
+    task.deleted = true;
+    task.calendarEventId = null;
+    touchEntity(task, t);
+    state.steps.filter(s => s.taskId === id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+    state.attachments.filter(a => a.taskId === id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
+    if (selectedTaskId === id) selectedTaskId = null;
+    saveState();
+  }
+  handledOverdueIds.add(id);
+  activeOverdueTaskId = null;
+  closeModal("overdueCalendarModal");
+  renderAll();
 }
 
 // Modals

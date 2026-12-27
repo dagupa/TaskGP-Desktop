@@ -35,6 +35,7 @@ let groupModalColor = PRESET_COLORS[0];
 let groupModalIcon = "folder";
 let tagModalColor = PRESET_COLORS[1];
 const EXPANDED_GROUPS_KEY = "taskgp_expanded_groups";
+const SORT_ORDERS_KEY = "taskgp_sort_orders";
 function loadExpandedGroupIds() {
   try {
     if (typeof localStorage === "undefined") return new Set();
@@ -49,7 +50,32 @@ function saveExpandedGroupIds() {
     }
   } catch {}
 }
+function loadSortOrders() {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(SORT_ORDERS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch { return {}; }
+}
+function saveSortOrders() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(SORT_ORDERS_KEY, JSON.stringify(sortOrdersBySource));
+    }
+  } catch {}
+}
+function getSortOrderForSource(source) {
+  return sortOrdersBySource[source] || "manual";
+}
+function setSortOrderForSource(source, sort) {
+  sortOrdersBySource[source] = sort || "manual";
+  saveSortOrders();
+}
 let expandedGroupIds = loadExpandedGroupIds();
+let sortOrdersBySource = loadSortOrders();
+let overduePromptSource = null;
+let handledOverdueIds = new Set();
+let activeOverdueTaskId = null;
 let dragTaskId = null;
 let dragListId = null;
 let dragGroupId = null;

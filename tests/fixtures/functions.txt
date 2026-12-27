@@ -213,3 +213,12 @@ applyTaskTemplateToTask
 applyListTemplateToList
 playFocusAlarm
 setTaskEstimate
+loadSortOrders
+saveSortOrders
+getSortOrderForSource
+setSortOrderForSource
+onSortChange
+openOverdueCalendarModal
+dismissOverdueCalendarPrompt
+rescheduleOverdueCalendarTask
+deleteOverdueCalendarTask

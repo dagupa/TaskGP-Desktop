@@ -126,6 +126,66 @@ function openInGoogleCalendar(taskId) {
   window.open(url, "_blank");
 }
 
+function onSortChange(sort) {
+  setSortOrderForSource(currentSource, sort);
+  renderTasks();
+}
+
+function openOverdueCalendarModal(task) {
+  activeOverdueTaskId = task.id;
+  const tEpoch = dateToEpochDay(new Date());
+  const daysOverdue = tEpoch - task.dueDate;
+  const daysLabel = daysOverdue === 1 ? "1 día" : `${daysOverdue} días`;
+  const dateStr = formatDate(task.dueDate);
+  document.getElementById("overdueCalendarMsg").textContent =
+    `«${task.title}» venció hace ${daysLabel} (${dateStr}). ¿Quieres eliminarlo definitivamente o ponerle otra fecha de vencimiento?`;
+  document.getElementById("overdueCalendarDateInput").value = todayStr();
+  openModal("overdueCalendarModal");
+}
+
+function dismissOverdueCalendarPrompt() {
+  if (activeOverdueTaskId) handledOverdueIds.add(activeOverdueTaskId);
+  activeOverdueTaskId = null;
+  closeModal("overdueCalendarModal");
+  renderTasks();
+}
+
+function rescheduleOverdueCalendarTask() {
+  const id = activeOverdueTaskId;
+  if (!id) return;
+  const dateVal = document.getElementById("overdueCalendarDateInput").value;
+  const task = state.tasks.find(t => t.id === id && !t.deleted);
+  if (task && dateVal) {
+    task.dueDate = strToEpochDay(dateVal);
+    touchEntity(task, nowMs());
+    saveState();
+  }
+  handledOverdueIds.add(id);
+  activeOverdueTaskId = null;
+  closeModal("overdueCalendarModal");
+  renderAll();
+}
+
+function deleteOverdueCalendarTask() {
+  const id = activeOverdueTaskId;
+  if (!id) return;
+  const task = state.tasks.find(t => t.id === id && !t.deleted);
+  if (task) {
+    const t = nowMs();
+    task.deleted = true;
+    task.calendarEventId = null;
+    touchEntity(task, t);
+    state.steps.filter(s => s.taskId === id && !s.deleted).forEach(s => { s.deleted = true; touchEntity(s, t); });
+    state.attachments.filter(a => a.taskId === id && !a.deleted).forEach(a => { a.deleted = true; touchEntity(a, t); });
+    if (selectedTaskId === id) selectedTaskId = null;
+    saveState();
+  }
+  handledOverdueIds.add(id);
+  activeOverdueTaskId = null;
+  closeModal("overdueCalendarModal");
+  renderAll();
+}
+
 // Modals
 function openModal(id) { document.getElementById(id).style.display = "flex"; }
 function closeModal(id) { document.getElementById(id).style.display = "none"; }

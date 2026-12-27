@@ -213,7 +213,10 @@ function renderTasks() {
   let pending = items.filter(t => t.completedAt == null);
   let completed = items.filter(t => t.completedAt != null);
 
-  const sort = document.getElementById("sortSelect").value;
+  const sortSelectEl = document.getElementById("sortSelect");
+  const savedSort = getSortOrderForSource(currentSource);
+  if (sortSelectEl.value !== savedSort) sortSelectEl.value = savedSort;
+  const sort = sortSelectEl.value;
   if (sort === "manual") pending.sort((a, b) => a.position - b.position);
   else if (sort === "due") pending.sort((a, b) => (a.dueDate ?? 9e9) - (b.dueDate ?? 9e9) || a.position - b.position);
   else if (sort === "priority") pending.sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.position - b.position);
@@ -224,6 +227,20 @@ function renderTasks() {
   container.innerHTML = "";
   const tEpoch = dateToEpochDay(new Date());
   const tStr = todayStr();
+
+  if (currentSource !== overduePromptSource) {
+    overduePromptSource = currentSource;
+    handledOverdueIds = new Set();
+  }
+  const activeLstForOverdue = !search ? listsMap[currentSource] : null;
+  if (activeLstForOverdue && activeLstForOverdue.name === "Google Calendar" && activeOverdueTaskId == null) {
+    const overdueItem = pending
+      .filter(t => t.dueDate != null && t.dueDate < tEpoch && !handledOverdueIds.has(t.id))
+      .sort((a, b) => a.dueDate - b.dueDate)[0];
+    if (overdueItem && typeof openOverdueCalendarModal === "function") {
+      openOverdueCalendarModal(overdueItem);
+    }
+  }
 
   const makeCard = (task) => {
     const done = task.completedAt != null;
